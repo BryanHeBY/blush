@@ -1,0 +1,24 @@
+[package]
+name = "blush"
+version = "0.1.0"
+edition = "2024"
+default-run = "blush"
+rust-version = "1.95"
+description = "A Lua-configurable shell based on Brush"
+
+[dependencies]
+anyhow = "1"
+brush-builtins = { package = "brushx-builtins", version = "0.1.1" }
+brush-core = { package = "brushx-core", version = "0.1.1" }
+brush-interactive = { package = "brushx-interactive", version = "0.1.1", default-features = false, features = ["hosted-session", "minimal", "reedline", "vt"] }
+etcetera = "0.11"
+mlua = { version = "0.12.3", features = ["lua54", "vendored", "serde", "send", "error-send"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1.52", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "time"] }
+winnow-args = { version = "0.6", default-features = false, features = ["derive", "help-text"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd"))'.dev-dependencies]
+expectrl = "0.9"

@@ -48,6 +48,8 @@ pub(crate) async fn run(
         },
     );
     let live = runtime.attach(shell, backend.extension_capabilities())?;
+    live.install_builtin(shell).await?;
+    let _endpoint = crate::lua::endpoint::start_if_available(Some(&live), shell).await;
     let extensions = live.extensions.clone();
     extensions.set_recording_replay_capacity(RECORDING_CAPACITY);
     let recording = extensions.subscribe_recording(RECORDING_CAPACITY);

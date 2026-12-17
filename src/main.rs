@@ -193,6 +193,11 @@ async fn run_interactive(
     } else {
         None
     };
+    if let Some(live) = &live {
+        live.install_builtin(shell).await?;
+    }
+    #[cfg(target_os = "linux")]
+    let _endpoint = crate::lua::endpoint::start_if_available(live.as_ref(), shell).await;
     let mut interactive = InteractiveShell::new(shell, input, options)?;
     if let Some(live) = &live {
         interactive = interactive.with_extensions(live.extensions.clone());

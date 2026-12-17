@@ -24,6 +24,22 @@ On Linux, `--workspace` opens a single-column terminal workspace. Reedline handl
 
 The workspace holds a bounded transcript in memory. Shell process replacement with `exec PROGRAM` is available in the regular shell. In workspace mode, use `PROGRAM` to run it in a command card.
 
+### Calling a Lua session with blua
+
+Use the `blua` builtin inside an interactive Blush session. It runs a chunk in the current session VM and writes `print`, return values, and errors through the command's streams. For example, `builtin blua -e 'return require("blush").shell.env("PWD")'` reads the working directory captured at the start of the input round.
+
+On Linux, the separate `blua` executable connects to a running session. Interactive Blush exports `BLUSH_SESSION_SOCKET` and `BLUSH_SESSION_ID` to its children. Use an explicit target when calling from an agent or another session.
+
+```sh
+blua sessions
+blua --session ID info
+blua --session ID -e 'return 2 + 2'
+blua --session ID result REQUEST_ID
+blua --session ID -e 'return arg[1]' --restart --wait -- hello
+```
+
+The client prints a request ID when it receives a queue acknowledgement. The chunk runs at the target's next input boundary. `--restart` requests an immediate new Reedline round and preserves the draft and cursor. `--wait` waits up to five seconds for a result. Use the builtin for an immediate evaluation from a command in that same session. The session socket accepts clients under the same effective UID, with access to the session's Lua VM.
+
 ### Input round state
 
 An input round captures shell facts and uses one version of the editor settings, theme, and registered providers. Blush enables BrushX's `hosted-session` feature and opts into scalar snapshots for Lua reads and background queries. Configuration changes are visible in the next round. Bash continues to evaluate its own live state, so a Lua read after `cd` on the same command line still returns the round's starting directory. Environment reads capture scalar strings. Dynamic variables and arrays are outside that snapshot. Filesystem changes and updates to mutable Lua values held by a provider can be visible during a round. Bash programmable completion continues to run in the interpreter.

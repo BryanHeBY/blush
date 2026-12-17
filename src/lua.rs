@@ -1,6 +1,9 @@
 //! Loads Lua scripts and attaches their Rust state and prompt provider to a Brush session.
 
 mod api;
+mod blua;
+#[cfg(target_os = "linux")]
+pub(crate) mod endpoint;
 mod input;
 mod presentation;
 mod prompt;
@@ -72,13 +75,25 @@ pub(crate) struct LiveSession {
     lua: Lua,
     state: Arc<Mutex<State>>,
     input_capabilities: InputCapabilities,
+    #[cfg(target_os = "linux")]
+    round_work: Mutex<Option<RoundWork>>,
 }
+
+#[cfg(target_os = "linux")]
+type RoundWork = Arc<dyn Fn(&LiveSession) + Send + Sync>;
 
 impl LiveSession {
     fn prepare_round(&self) {
         let clock = jiff::fmt::strtime::format("[%H:%M:%S]", &jiff::ZonedDateTime::now())
             .ok()
             .map(Arc::from);
+        #[cfg(target_os = "linux")]
+        {
+            let work = self.round_work.lock().unwrap().clone();
+            if let Some(work) = work {
+                work(self);
+            }
+        }
         let mut state = self.state.lock().unwrap();
         state.round_clock = clock;
         state.active_settings = Some(state.settings.clone());
@@ -222,6 +237,8 @@ impl LuaRuntime {
             lua,
             state: self.state.clone(),
             input_capabilities,
+            #[cfg(target_os = "linux")]
+            round_work: Mutex::default(),
         });
         let weak = Arc::downgrade(&live);
         live.lua.set_app_data(weak.clone());

@@ -194,6 +194,137 @@ impl Workspace {
     }
 }
 
+fn blua(runtime: &Path, args: &[&str]) -> Result<String> {
+    let result = Command::new(env!("CARGO_BIN_EXE_blua"))
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env_remove("BLUSH_SESSION_SOCKET")
+        .args(args)
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "blua failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(String::from_utf8(result.stdout)?.trim().into())
+}
+
+#[test]
+fn builtin_blua_uses_round_facts_without_waiting_for_the_shell_lock() -> Result<()> {
+    let mut workspace = Workspace::start()?;
+    let original = workspace.path().to_string_lossy().into_owned();
+    workspace.send(b"cd /tmp; builtin blua -e 'return require(\"blush\").shell.env(\"PWD\")'\r")?;
+    workspace.until("builtin returns the opening round's directory", |screen| {
+        screen.contains("workspace>")
+            && card(screen, "[1] cd").is_some_and(|card| {
+                card.contains("exit 0") && card.lines().any(|line| line == original)
+            })
+    })?;
+    workspace.send(b"builtin blua -e 'return require(\"blush\").shell.env(\"PWD\")'\r")?;
+    workspace.until("next round observes cd", |screen| {
+        screen.contains("workspace>")
+            && card(screen, "[2] builtin").is_some_and(|card| {
+                card.contains("exit 0") && card.lines().any(|line| line == "/tmp")
+            })
+    })?;
+    workspace.send(b"builtin blua -e 'local t=require(\"blush\").ui.theme; t.patch(\"syntax.builtin\",{fg=\"#112233\"}); return t.get(\"syntax.builtin.fg\")==\"#112233\"'\r")?;
+    workspace.until("theme getter still sees the current generation", |screen| {
+        screen.contains("workspace>")
+            && card(screen, "[3] builtin")
+                .is_some_and(|card| card.lines().any(|line| line == "false"))
+    })?;
+    workspace.send(
+        b"builtin blua -e 'return require(\"blush\").ui.theme.get(\"syntax.builtin.fg\")'\r",
+    )?;
+    workspace.until(
+        "theme operation is visible on the next input round",
+        |screen| {
+            screen.contains("workspace>")
+                && card(screen, "[4] builtin")
+                    .is_some_and(|card| card.lines().any(|line| line == "#112233"))
+        },
+    )?;
+
+    // The separate client launched as a foreground command also gets its
+    // queue acknowledgement before the shell can start the next round.
+    let binary = env!("CARGO_BIN_EXE_blua").replace('\'', "'\\''");
+    let command = format!("'{binary}' -e 'return 42'\r");
+    workspace.send(command.as_bytes())?;
+    workspace.until(
+        "external blua can queue against its own session",
+        |screen| {
+            screen.contains("workspace>")
+                && card(screen, "[5] ").is_some_and(|card| {
+                    card.contains("exit 0") && card.lines().any(|line| line == "1")
+                })
+        },
+    )?;
+    assert_eq!(blua(workspace.path(), &["sessions"])?.lines().count(), 1);
+    workspace.finish()
+}
+
+#[test]
+fn standalone_blua_targets_one_session_and_applies_on_its_next_round() -> Result<()> {
+    let runtime = tempfile::tempdir()?;
+    let path = runtime.path();
+    let mut first = Workspace::start_with_runtime(Some(path))?;
+    let mut second = Workspace::start_with_runtime(Some(path))?;
+    let sessions = blua(path, &["sessions"])?;
+    let id_for = |workspace: &Workspace| {
+        sessions
+            .lines()
+            .find_map(|line| {
+                let mut fields = line.split('\t');
+                let id = fields.next()?;
+                fields.next()?;
+                let cwd = fields.next()?;
+                (Path::new(cwd) == workspace.path()).then_some(id.to_owned())
+            })
+            .context("workspace missing from blua sessions")
+    };
+    let a = id_for(&first)?;
+    let b = id_for(&second)?;
+    assert_ne!(a, b);
+    let request = blua(
+        path,
+        &[
+            "--session",
+            &b,
+            "-e",
+            "require('blush').ui.prompt.set_provider(function() return {left='target-b> '} end); return 17",
+        ],
+    )?;
+    assert_eq!(
+        blua(path, &["--session", &b, "result", &request])?,
+        "pending"
+    );
+    second.send(b":\r")?;
+    second.until("B applies the change at its next round", |screen| {
+        screen.contains("target-b>")
+    })?;
+    assert_eq!(blua(path, &["--session", &b, "result", &request])?, "17");
+
+    let output = blua(
+        path,
+        &[
+            "--session",
+            &b,
+            "-e",
+            "return arg[1]",
+            "--restart",
+            "--wait",
+            "--",
+            "restart-passed",
+        ],
+    )?;
+    assert_eq!(output, "restart-passed");
+    first.send(b":\r")?;
+    first.until("A's next round keeps its own prompt", |screen| {
+        screen.contains("[1] :") && screen.contains("workspace>") && !screen.contains("target-b>")
+    })?;
+    first.finish()?;
+    second.finish()
+}
+
 impl Drop for Workspace {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {

@@ -593,8 +593,10 @@ pub(super) fn install(lua: &Lua, state: &Arc<Mutex<State>>) -> mlua::Result<()> 
             })
         })?,
     )?;
-    let use_default_prompt = state.lock().unwrap().use_default_prompt;
-    let workspace = false;
+    let (workspace, use_default_prompt) = {
+        let state = state.lock().unwrap();
+        (state.workspace, state.use_default_prompt)
+    };
     for (name, classic) in [("default", false), ("classic", true)] {
         let render = runtime.clone();
         module.set(

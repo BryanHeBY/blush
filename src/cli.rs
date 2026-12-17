@@ -66,6 +66,9 @@ pub struct Args {
     /// Choose the input backend.
     #[arg(long = "input-backend")]
     pub backend: Option<Backend>,
+    /// Open the interactive command workspace (Linux).
+    #[arg(long)]
+    pub workspace: bool,
     /// Enable syntax highlighting.
     #[arg(long)]
     pub enable_highlighting: bool,

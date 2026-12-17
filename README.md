@@ -10,12 +10,19 @@ Install the Rust toolchain in `rust-toolchain.toml` and a C compiler. The build 
 ```sh
 cargo build --locked
 ./target/debug/blush --config examples/blush.lua
+./target/debug/blush --workspace
 ./target/debug/blush -c 'printf "%s\n" "$1"' blush example
 ```
 
 When Blush reads commands from a terminal, it first looks for `~/.blush/blush.lua`. The fallback is `$XDG_CONFIG_HOME/blush/blush.lua`, or `~/.config/blush/blush.lua` when `XDG_CONFIG_HOME` is unset. On Windows it also checks `%APPDATA%\blush\blush.lua`. Copy [the example](examples/blush.lua) to the appropriate path.
 
 `-c`, script files, and input from a pipe use built-in Blush defaults unless you pass `--config FILE`. This also applies to `-i -c` and remote SSH commands. `--no-config` skips Lua configuration in a terminal. Errors in an explicitly selected file stop startup. Errors in a discovered file are reported and startup continues with defaults. For example, `require("theme")` can load `lua/theme.lua` or `theme.lua` relative to the entry file.
+
+### Command workspace
+
+On Linux, `--workspace` opens a single-column terminal workspace. Reedline handles Tab completion and editing. Each submission opens a card with its output, exit status, and elapsed time. Background output continues in the originating card. Press Ctrl-Z to suspend a foreground job, then run `fg` to take input back to the job's original terminal. Use Shift+PageUp and Shift+PageDown to scroll through previous cards.
+
+The workspace holds a bounded transcript in memory. Shell process replacement with `exec PROGRAM` is available in the regular shell. In workspace mode, use `PROGRAM` to run it in a command card.
 
 ### Input round state
 

@@ -45,6 +45,7 @@ struct State {
     active_theme: Option<Arc<brush_interactive::theme::UiTheme>>,
     backend: Backend,
     use_default_prompt: bool,
+    workspace: bool,
     round_clock: Option<Arc<str>>,
     color: bool,
     symbols: symbols::Capabilities,
@@ -107,6 +108,7 @@ impl LuaRuntime {
         let mut state = State::default();
         state.settings.resolve_defaults(args);
         state.backend = args.backend();
+        state.workspace = args.workspace;
         state.use_default_prompt = args.reads_terminal()
             && matches!(state.backend, Backend::Reedline)
             && !args.no_editing

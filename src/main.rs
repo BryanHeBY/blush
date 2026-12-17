@@ -4,6 +4,10 @@
 mod cli;
 mod config;
 mod lua;
+#[cfg(target_os = "linux")]
+mod pty;
+#[cfg(target_os = "linux")]
+mod workspace;
 
 use std::{env, ffi::OsStr, path::Path, process::ExitCode, sync::Arc};
 
@@ -18,6 +22,9 @@ use crate::{
     lua::LuaRuntime,
 };
 
+#[cfg(target_os = "linux")]
+type Launcher = workspace::Launcher;
+#[cfg(not(target_os = "linux"))]
 type Launcher = brush_core::extensions::DefaultProcessLauncher;
 type Extensions = brush_core::extensions::ShellExtensionsImpl<
     brush_core::extensions::DefaultErrorFormatter,
@@ -39,6 +46,16 @@ fn main() -> ExitCode {
     let mut argv = std::env::args_os();
     let name = argv.next().unwrap_or_else(|| "blush".into());
     let argv = argv.collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    if argv == [workspace::SUPERVISOR_ARG] {
+        return match workspace::run_supervisor() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("blush terminal supervisor: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let name = name
         .into_string()
         .unwrap_or_else(|name| name.to_string_lossy().into_owned());
@@ -96,7 +113,18 @@ fn start(name: String, args: Args) -> Result<u8> {
 }
 
 async fn run(name: String, args: Args) -> Result<u8> {
+    if args.workspace {
+        anyhow::ensure!(cfg!(target_os = "linux"), "--workspace requires Linux");
+        anyhow::ensure!(
+            args.reads_terminal()
+                && !args.no_editing
+                && matches!(args.backend(), Backend::Reedline),
+            "--workspace requires an interactive terminal and the Reedline editor"
+        );
+    }
     let shell = build_shell(name, &args).await?;
+    #[cfg(target_os = "linux")]
+    let launcher = shell.process_launcher().clone();
     let shell = Arc::new(Mutex::new(shell));
     // Lua can inspect initialized Bash variables while the startup files are still deferred.
     let runtime = LuaRuntime::load(&args, &shell)?;
@@ -122,6 +150,10 @@ async fn run(name: String, args: Args) -> Result<u8> {
         }
         // Install hooks and the editor's keymap before the rc file can invoke them.
         brush_interactive::init_zsh_style_hooks(&mut shell, &options)?;
+    }
+    #[cfg(target_os = "linux")]
+    if args.workspace {
+        return workspace::run(&shell, &args, runtime, &ui, &options, launcher).await;
     }
     match args.backend() {
         #[cfg(any(unix, windows))]

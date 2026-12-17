@@ -24,6 +24,23 @@ On Linux, `--workspace` opens a single-column terminal workspace. Reedline handl
 
 The workspace holds a bounded transcript in memory. Shell process replacement with `exec PROGRAM` is available in the regular shell. In workspace mode, use `PROGRAM` to run it in a command card.
 
+### Independent tasks on Linux
+
+Submit a standalone executable to the per-user task service. Submission starts the service on demand and prints the task ID as soon as the task is queued. The service can run two tasks concurrently and starts queued tasks in submission order. It snapshots the submitting process's directory, environment, and argument vector. Each task has its own PTY for stdout and stderr and receives EOF on stdin.
+
+```sh
+id=$(blush --task submit -- cargo build)
+blush --task list
+blush --task status "$id"
+blush --task logs "$id" --follow
+blush --task wait "$id"
+blush --task cancel "$id"
+```
+
+Use these commands from any Blush session or other shell under the same user. Closing the submitting terminal or a log follower leaves the task running. `wait` returns the task's exit status. To run shell syntax inside a task, pass an explicit shell such as `blush --task submit -- /bin/sh -c 'make && make test'`. Normal shell commands and `&` keep the current shell's job control.
+
+The service keeps recent task records and output in memory. `logs` replays up to the latest 256 KiB of raw PTY output per task and reports when earlier bytes have expired. Run `blush --task serve` to host the service in the foreground, or `blush --task stop` to shut down an idle service. A service restart begins a fresh task history.
+
 ### Calling a Lua session with blua
 
 Use the `blua` builtin inside an interactive Blush session. It runs a chunk in the current session VM and writes `print`, return values, and errors through the command's streams. For example, `builtin blua -e 'return require("blush").shell.env("PWD")'` reads the working directory captured at the start of the input round.

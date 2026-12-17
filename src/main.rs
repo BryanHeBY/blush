@@ -7,6 +7,8 @@ mod lua;
 #[cfg(target_os = "linux")]
 mod pty;
 #[cfg(target_os = "linux")]
+mod tasks;
+#[cfg(target_os = "linux")]
 mod workspace;
 
 use std::{env, ffi::OsStr, path::Path, process::ExitCode, sync::Arc};
@@ -46,6 +48,16 @@ fn main() -> ExitCode {
     let mut argv = std::env::args_os();
     let name = argv.next().unwrap_or_else(|| "blush".into());
     let argv = argv.collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    if tasks::recognizes(argv.first()) {
+        return match tasks::run(&argv) {
+            Ok(status) => ExitCode::from(status),
+            Err(error) => {
+                eprintln!("blush: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(target_os = "linux")]
     if argv == [workspace::SUPERVISOR_ARG] {
         return match workspace::run_supervisor() {

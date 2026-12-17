@@ -17,7 +17,7 @@ pub enum Backend {
 #[arg(
     name = "blush",
     about = "A Lua-configurable shell based on Brush",
-    usage = "blush [OPTIONS] [SCRIPT [ARGS]...]\nblush [OPTIONS] -c COMMAND [NAME [ARGS]...]",
+    usage = "blush [OPTIONS] [SCRIPT [ARGS]...]\nblush [OPTIONS] -c COMMAND [NAME [ARGS]...]\nblush --task help  (Linux)",
     plus_options,
     disable_help_short,
     disable_version_flag,

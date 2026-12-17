@@ -15,3 +15,9 @@ b.terminal.enable_shell_integration(false)
 b.shell.windows.path_display_separator("/")
 -- Omit enable_virtual_drive_root to follow Bash/POSIX mode.
 -- b.shell.windows.enable_virtual_drive_root()
+
+-- Reedline uses the two-line preset automatically with the stock PS1.
+-- Select a preset explicitly to choose its symbols or override a custom PS1.
+-- local prompt = require("blush.prompt")
+-- b.ui.prompt.set_provider(prompt.default { symbols = "nerd" })
+-- b.ui.prompt.set_provider(prompt.classic())

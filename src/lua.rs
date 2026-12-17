@@ -1,6 +1,13 @@
-//! Loads Lua scripts and attaches their Rust state to a Brush session.
+//! Loads Lua scripts and attaches their Rust state and prompt provider to a Brush session.
 
 mod api;
+mod input;
+mod presentation;
+mod prompt;
+mod query;
+mod symbols;
+mod theme;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -18,9 +25,12 @@ use mlua::{Lua, Table, Value};
 
 use crate::{
     ShellRef,
-    cli::Args,
+    cli::{Args, Backend},
     config::{Config, default_paths},
 };
+
+// Scoped to a single Lua prompt invocation, using the PS1 Brush already expanded.
+struct NativePrompt(String);
 
 pub struct LuaRuntime {
     state: Arc<Mutex<State>>,
@@ -31,6 +41,16 @@ pub struct LuaRuntime {
 struct State {
     settings: Config,
     active_settings: Option<Config>,
+    theme: Arc<brush_interactive::theme::UiTheme>,
+    active_theme: Option<Arc<brush_interactive::theme::UiTheme>>,
+    backend: Backend,
+    use_default_prompt: bool,
+    round_clock: Option<Arc<str>>,
+    color: bool,
+    symbols: symbols::Capabilities,
+    keys: Vec<brush_interactive::session::HostKeyBinding>,
+    key_registration: Option<brush_interactive::session::ContributionId>,
+    providers: presentation::Providers,
     // The session owns the VM. API functions hold a weak session handle to avoid a cycle.
     live: Option<Weak<LiveSession>>,
 }
@@ -48,15 +68,20 @@ fn round_snapshot(state: &Mutex<State>) -> Option<Arc<InputRoundSnapshot>> {
 
 pub(crate) struct LiveSession {
     pub(crate) extensions: SessionExtensions,
-    _lua: Lua,
+    lua: Lua,
     state: Arc<Mutex<State>>,
     input_capabilities: InputCapabilities,
 }
 
 impl LiveSession {
     fn prepare_round(&self) {
+        let clock = jiff::fmt::strtime::format("[%H:%M:%S]", &jiff::ZonedDateTime::now())
+            .ok()
+            .map(Arc::from);
         let mut state = self.state.lock().unwrap();
+        state.round_clock = clock;
         state.active_settings = Some(state.settings.clone());
+        state.active_theme = Some(state.theme.clone());
     }
 
     fn set_highlighting(&self, enabled: bool) -> mlua::Result<()> {
@@ -81,6 +106,16 @@ impl LuaRuntime {
     fn defaults(args: &Args) -> Self {
         let mut state = State::default();
         state.settings.resolve_defaults(args);
+        state.backend = args.backend();
+        state.use_default_prompt = args.reads_terminal()
+            && matches!(state.backend, Backend::Reedline)
+            && !args.no_editing
+            && !args.posix
+            && !args.sh_mode;
+        state.color = !args.disable_color
+            && std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"))
+            && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        state.symbols = symbols::Capabilities::capture(crate::cli::has_terminal());
         Self {
             state: Arc::new(Mutex::new(state)),
             lua: None,
@@ -182,11 +217,12 @@ impl LuaRuntime {
         let live = Arc::new(LiveSession {
             // Lua reads shell variables and runs background probes with the round's environment.
             extensions: SessionExtensions::with_input_round_snapshots(InputRoundVariables::Scalars),
-            _lua: lua,
+            lua,
             state: self.state.clone(),
             input_capabilities,
         });
         let weak = Arc::downgrade(&live);
+        live.lua.set_app_data(weak.clone());
         live.extensions
             .set_input_round_handler(Some(Arc::new(move |_| {
                 if let Some(live) = weak.upgrade() {
@@ -194,6 +230,14 @@ impl LuaRuntime {
                 }
             })));
         let mut state = self.state.lock().expect("Lua session state");
+        live.extensions.set_theme(state.theme.clone());
+        let State {
+            keys,
+            key_registration,
+            ..
+        } = &mut *state;
+        input::publish_keys(&live.extensions, key_registration, keys)?;
+        state.providers.publish(&live.extensions)?;
         state.live = Some(Arc::downgrade(&live));
         Ok(live)
     }
@@ -202,8 +246,56 @@ impl LuaRuntime {
 #[cfg(test)]
 mod tests {
     use brush_interactive::HistoryNavigationDedup;
+    use mlua::Function;
 
     use super::*;
+
+    #[test]
+    fn theme_updates_are_atomic_and_keep_explicit_overrides() -> Result<()> {
+        let args = Args::parse(&["-c".into(), ":".into()])?;
+        LuaRuntime::evaluate(
+            Path::new("blush.lua"),
+            br##"
+                local b = require("blush")
+                local theme = b.ui.theme
+                theme.set({
+                    syntax = { comment = { fg = "#112233", italic = true } },
+                    completion = { directory = { fg = { r = 10, g = 20, b = 30 } } },
+                    input = { background = 236 },
+                })
+                assert(theme.get("syntax.comment.fg") == "#112233")
+                assert(theme.get("completion.directory.fg") == "#0a141e")
+                assert(theme.get("input.background") == 236)
+                theme.patch("syntax.comment", { italic = false })
+                assert(theme.get("syntax.comment.fg") == "#112233")
+                assert(theme.overrides("syntax.comment.italic") == false)
+                assert(not pcall(theme.patch, { syntax = { comment = { fg = "red", bogus = true } } }))
+                assert(theme.get("syntax.comment.fg") == "#112233")
+                assert(not pcall(theme.patch, "input.background", 256))
+                local copy = theme.get()
+                copy.syntax.comment.fg = "red"
+                assert(theme.get("syntax.comment.fg") == "#112233")
+                theme.reset("syntax.comment.fg")
+                assert(theme.get("syntax.comment.fg") == "bright_black")
+                assert(theme.overrides("syntax.comment.fg") == nil)
+                assert(theme.get("syntax.comment.italic") == false)
+                theme.set({ completion = { selected = { bold = false, bg = "blue" } } })
+                assert(theme.get("completion.selected_match.bold") == false)
+                assert(theme.get("completion.selected_match.bg") == "blue")
+                assert(theme.get("completion.selected_match.underline") == true)
+                assert(theme.overrides("syntax.comment.italic") == nil)
+                theme.reset()
+                assert(next(theme.overrides()) == nil)
+                assert(theme.describe()["syntax.comment"].fields.italic == "boolean")
+                assert(theme.describe()["input.background"].supported == false)
+                local ticket, reason = b.ui.input.restart()
+                assert(ticket == nil and reason == "not_editing")
+            "##,
+            &args,
+            None,
+        )?;
+        Ok(())
+    }
 
     #[test]
     fn maps_lua_settings_to_brush_options() -> Result<()> {
@@ -306,6 +398,65 @@ mod tests {
         ] {
             assert!(LuaRuntime::evaluate(path, source.as_bytes(), &args, None).is_err());
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn queries_capture_child_streams_without_waiting_in_lua() -> Result<()> {
+        use std::time::Duration;
+
+        let temp = tempfile::tempdir()?;
+        fs::write(temp.path().join("marker"), b"query-cwd")?;
+        let args = Args::parse(&[])?;
+        let mut shell = crate::build_shell("blush".into(), &args).await?;
+        shell.set_working_dir(temp.path())?;
+        let mut marker = brush_core::ShellVariable::new("query-env");
+        marker.export();
+        shell.set_env_global("BLUSH_QUERY_MARKER", marker)?;
+        let shell = Arc::new(tokio::sync::Mutex::new(shell));
+        let runtime = LuaRuntime::evaluate(
+            &temp.path().join("blush.lua"),
+            br#"
+                local b = require("blush")
+                assert(not pcall(b.shell.query, {}))
+                assert(not pcall(b.shell.query, {"/bin/sh", [3] = "missing"}))
+                assert(not pcall(b.shell.query, {"/bin/sh", false}))
+                local argv = {"/bin/sh", "-c", [[
+                    if read -r input; then exit 90; fi
+                    cat marker
+                    printf ':%s:\377' "$BLUSH_QUERY_MARKER"
+                    printf 'query-stderr' >&2
+                    exit 7
+                ]]}
+                function query()
+                    return b.shell.query(argv)
+                end
+            "#,
+            &args,
+            Some(&shell),
+        )?;
+        let lua = runtime.lua.as_ref().expect("script VM");
+        let query: Function = lua.globals().get("query")?;
+        assert!(query.call::<Option<Table>>(())?.is_none());
+
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(result) = query.call::<Option<Table>>(())? {
+                    return Ok::<_, mlua::Error>(result);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await??;
+        assert!(!result.get::<bool>("success")?);
+        assert_eq!(result.get::<i32>("code")?, 7);
+        assert!(result.get::<Option<String>>("error")?.is_none());
+        assert_eq!(
+            result.get::<mlua::LuaString>("stdout")?.as_bytes().as_ref(),
+            b"query-cwd:query-env:\xff"
+        );
+        assert_eq!(result.get::<String>("stderr")?, "query-stderr");
         Ok(())
     }
 

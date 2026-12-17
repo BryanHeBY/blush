@@ -11,7 +11,21 @@ use std::{fs, path::Path, process::Command};
 mod terminal {
     use std::{fs, path::Path, process::Command, time::Duration};
 
-    use expectrl::{Expect as _, Session};
+    use anyhow::Context as _;
+    use expectrl::{Any, Expect as _, Session, session::OsSession};
+
+    fn expect_frame(session: &mut OsSession, marker: &str) -> anyhow::Result<Vec<u8>> {
+        let query = "\x1b[6n";
+        loop {
+            let matched = session
+                .expect(Any(vec![marker, query]))
+                .with_context(|| format!("waiting for {marker:?}"))?;
+            if matched.get(0) == Some(marker.as_bytes()) {
+                return Ok(matched.before().to_vec());
+            }
+            session.send("\x1b[1;1R")?;
+        }
+    }
 
     pub(super) fn expect_startup(mut command: Command, message: &str) -> anyhow::Result<()> {
         command.arg("--noediting");
@@ -59,6 +73,35 @@ mod terminal {
     }
 
     #[test]
+    fn stock_prompt_remains_colored_through_lua_passthrough() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("prompt.lua");
+        fs::write(
+            &config,
+            r#"
+            local b = require("blush")
+            assert(b.shell.env("PS1"):find([[\e[1;95m]], 1, true))
+            b.ui.prompt.set_provider(function(ctx)
+                assert(ctx.default.left:find("prompt-fixture", 1, true))
+                assert(ctx.default.left:find("\027[1;95m", 1, true))
+                assert(ctx.default.left == b.shell.original_prompt())
+                return { left = ctx.default.left, right = "lua-passthrough-ok" }
+            end)
+            "#,
+        )?;
+
+        let mut command = stock_prompt_command(temp.path(), None)?;
+        command.arg("--config").arg(config);
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "\x1b[1;95m")?;
+        expect_frame(&mut session, "lua-passthrough-ok")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
+    #[test]
     fn stock_prompt_respects_color_controls_and_startup_ps1() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         for (term, no_color, args) in [
@@ -77,6 +120,635 @@ mod terminal {
         let startup = temp.path().join("bashrc");
         fs::write(&startup, "PS1='[\\u@\\h \\W]\\$ '\n")?;
         expect_plain_stock_prompt(stock_prompt_command(temp.path(), Some(&startup))?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn interactive_reedline_starts_with_the_blush_prompt_until_ps1_is_assigned()
+    -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut command = stock_prompt_command(temp.path(), None)?;
+        command
+            .args(["--no-config", "--disable-color"])
+            .env("LC_ALL", "C")
+            .env_remove("TERM_PROGRAM");
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "# ")?;
+        expect_frame(&mut session, " in ~/prompt-fixture")?;
+        session.expect(expectrl::Regex(r"\[\d{2}:\d{2}:\d{2}\]"))?;
+        expect_frame(&mut session, "$ ")?;
+        session.send_line(r"PS1='native:\W> '")?;
+        expect_frame(&mut session, "native:prompt-fixture> ")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_prompt_respects_explicit_ps1_from_startup_and_prompt_command() -> anyhow::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let startup = temp.path().join("bashrc");
+        // This is the same value as the stock plain prompt, with explicit provenance.
+        fs::write(&startup, "PS1='[\\u@\\h \\W]\\$ '\n")?;
+        let from_startup = stock_prompt_command(temp.path(), Some(&startup))?;
+        let mut from_hook = stock_prompt_command(temp.path(), None)?;
+        from_hook.env("PROMPT_COMMAND", r"PS1='hook:\W> '");
+        for (mut command, marker) in [
+            (from_startup, " prompt-fixture]"),
+            (from_hook, "hook:prompt-fixture> "),
+        ] {
+            command.args(["--no-config", "--disable-color"]);
+            let mut session = Session::spawn(command)?;
+            session.set_expect_timeout(Some(Duration::from_secs(5)));
+            expect_frame(&mut session, marker)?;
+            session.send_line("exit")?;
+            session.expect(expectrl::Eof)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_reedline_compacts_the_prompt_only_after_submission() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("prompt.lua");
+        fs::write(
+            &config,
+            r#"
+local p = require("blush.prompt")
+require("blush").ui.prompt.set_provider(p.compose {
+    preset = "plain",
+    left = "active-prompt> ",
+    transient = "submitted-prompt> ",
+})
+"#,
+        )?;
+        let mut command = stock_prompt_command(temp.path(), None)?;
+        command.arg("--config").arg(config).arg("--disable-color");
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "active-prompt> ")?;
+        session.send("echo native-test")?;
+        expect_frame(&mut session, "native-test")?;
+        session.send("\r")?;
+        expect_frame(&mut session, "submitted-prompt> echo native-test")?;
+        expect_frame(&mut session, "active-prompt> ")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
+    #[test]
+    fn chained_external_command_keeps_its_color_after_submission() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("highlight.lua");
+        fs::write(
+            &config,
+            r##"
+local b = require("blush")
+b.ui.theme.patch("syntax.external_command.fg", "#010203")
+b.ui.prompt.set_provider(function()
+    return { left = "active> ", transient = "submitted> " }
+end)
+"##,
+        )?;
+        let mut command = stock_prompt_command(temp.path(), None)?;
+        command.arg("--config").arg(config).env_remove("INPUTRC");
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "active> ")?;
+        session.send("sleep 0; git --version")?;
+        let edited = expect_frame(&mut session, "--version")?;
+        let colored_git = b"38;2;1;2;3mgit";
+        let has_git_color =
+            |frame: &[u8]| frame.windows(colored_git.len()).any(|w| w == colored_git);
+        assert!(
+            has_git_color(&edited),
+            "{:?}",
+            String::from_utf8_lossy(&edited)
+        );
+        session.send("\r")?;
+        expect_frame(&mut session, "submitted> ")?;
+        let submitted = expect_frame(&mut session, "git version ")?;
+        assert!(
+            has_git_color(&submitted),
+            "{:?}",
+            String::from_utf8_lossy(&submitted)
+        );
+        expect_frame(&mut session, "active> ")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
+    #[test]
+    fn classic_home_prompt_uses_the_same_directory_label_locally_and_over_ssh() -> anyhow::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("home.lua");
+        fs::write(
+            &config,
+            r#"
+local p = require("blush.prompt")
+local provider = p.classic { symbols = os.getenv("PROMPT_SYMBOLS") }
+require("blush").ui.prompt.set_provider(function(ctx)
+    local location = assert(p.location())
+    assert(location.path == ctx.cwd)
+    assert(location.at_home == (ctx.cwd == os.getenv("HOME")))
+    return provider(ctx)
+end)
+"#,
+        )?;
+        let user = whoami::username()?;
+        let startup = temp.path().join("ssh.rc");
+        fs::write(&startup, "HOSTNAME=buildbox\n")?;
+        let home_label = format!("\u{f015} {user}");
+        let remote_label = format!("\u{f120} buildbox {home_label}");
+        for (mode, remote, expected, subdir) in [
+            (
+                "nerd",
+                false,
+                home_label.as_str(),
+                "\u{f07b} ~/prompt-fixture",
+            ),
+            (
+                "nerd",
+                true,
+                remote_label.as_str(),
+                "\u{f07b} ~/prompt-fixture",
+            ),
+            ("ascii", false, "~", "~/prompt-fixture"),
+        ] {
+            let mut command =
+                stock_prompt_command(temp.path(), remote.then_some(startup.as_path()))?;
+            command
+                .current_dir(temp.path())
+                .arg("--config")
+                .arg(&config)
+                .arg("--disable-color")
+                .env("PROMPT_SYMBOLS", mode)
+                .env("USER", "unreliable-user-variable")
+                .env("LOGNAME", "unreliable-user-variable");
+            for name in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
+                command.env_remove(name);
+            }
+            if remote {
+                command.env("SSH_CONNECTION", "192.0.2.1 12000 192.0.2.2 22");
+            }
+            let mut session = Session::spawn(command)?;
+            session.set_expect_timeout(Some(Duration::from_secs(5)));
+            expect_frame(&mut session, expected)?;
+            session.send_line("cd prompt-fixture")?;
+            expect_frame(&mut session, subdir)?;
+            session.send_line("exit")?;
+            session.expect(expectrl::Eof)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn default_prompt_marks_the_ssh_hostname_in_light_blue() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let startup = temp.path().join("ssh.rc");
+        fs::write(&startup, "HOSTNAME=buildbox\n")?;
+        for (remote, color) in [(false, 32), (true, 94)] {
+            let mut command = stock_prompt_command(temp.path(), Some(&startup))?;
+            command
+                .arg("--no-config")
+                .env("LC_ALL", "C")
+                .env_remove("TERM_PROGRAM")
+                .env_remove("SSH_TTY")
+                .env_remove("SSH_CLIENT")
+                .env_remove("SSH_CONNECTION");
+            if remote {
+                command.env("SSH_CONNECTION", "192.0.2.1 12000 192.0.2.2 22");
+            }
+            let mut session = Session::spawn(command)?;
+            session.set_expect_timeout(Some(Duration::from_secs(5)));
+            expect_frame(&mut session, &format!("\x1b[{color}mbuildbox"))?;
+            expect_frame(&mut session, "\x1b[1;33m~/prompt-fixture")?;
+            expect_frame(&mut session, "\x1b[1;91m$ ")?;
+            session.send_line("exit")?;
+            session.expect(expectrl::Eof)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn default_prompt_marks_git_changes_with_a_red_x() -> anyhow::Result<()> {
+        use unicode_width::UnicodeWidthStr as _;
+
+        let temp = tempfile::tempdir()?;
+        let startup = temp.path().join("host.rc");
+        fs::write(&startup, "HOSTNAME=buildbox\n")?;
+        let config = temp.path().join("narrow.lua");
+        fs::write(
+            &config,
+            r#"
+local p = require("blush.prompt")
+local provider = p.default { symbols = "ascii" }
+require("blush").ui.prompt.set_provider(function(ctx)
+    ctx.width = tonumber(os.getenv("PROMPT_WIDTH"))
+    return provider(ctx)
+end)
+"#,
+        )?;
+        let repository = temp.path().join("prompt-fixture");
+        fs::create_dir(&repository)?;
+        assert!(
+            Command::new("git")
+                .args(["init", "--quiet", "--initial-branch=main"])
+                .current_dir(&repository)
+                .status()?
+                .success()
+        );
+        fs::write(repository.join("untracked"), "")?;
+
+        let user = whoami::username()?;
+        let header = format!("# {user} @ buildbox in ~/prompt-fixture on git:main x");
+        let width = header.width() + " [00:00:00] ".len();
+        for (columns, color, marker) in [
+            (width, false, format!("{header} [")),
+            (120, true, "\x1b[31m x\x1b[0m [".into()),
+        ] {
+            let mut command = stock_prompt_command(temp.path(), Some(&startup))?;
+            command
+                .arg("--config")
+                .arg(&config)
+                .env("PROMPT_WIDTH", columns.to_string());
+            if !color {
+                command.arg("--disable-color");
+            }
+            let mut session = Session::spawn(command)?;
+            session.set_expect_timeout(Some(Duration::from_secs(5)));
+            expect_frame(&mut session, &marker)?;
+            session.expect(expectrl::Regex(r"\d{2}:\d{2}:\d{2}\]"))?;
+            session.send_line("exit")?;
+            session.expect(expectrl::Eof)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prompt_symbols_follow_the_terminal_and_keep_the_branch_on_fallback() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("icons.lua");
+        fs::write(
+            &config,
+            r#"
+local symbols = require("blush.symbols")
+local p = require("blush.prompt")
+assert(symbols.get("file.document", "emoji") == "📄")
+assert(symbols.get("home", "ascii") == "~")
+assert(symbols.capabilities().mode == os.getenv("EXPECTED_SYMBOLS"))
+require("blush").ui.prompt.set_provider(p.classic())
+"#,
+        )?;
+        for (term, mode, branch) in [
+            ("xterm-256color", "nerd", " visible-branch"),
+            ("tmux-256color", "unicode", "visible-branch"),
+        ] {
+            let mut command = stock_prompt_command(temp.path(), None)?;
+            let repository = command.get_current_dir().unwrap();
+            if !repository.join(".git").exists() {
+                assert!(
+                    Command::new("git")
+                        .args(["init", "--quiet", "--initial-branch=visible-branch"])
+                        .current_dir(repository)
+                        .status()?
+                        .success()
+                );
+            }
+            command
+                .arg("--config")
+                .arg(&config)
+                .arg("--disable-color")
+                .env("TERM", term)
+                .env("TERM_PROGRAM", "WezTerm")
+                .env("LANG", "en_US.UTF-8")
+                .env("EXPECTED_SYMBOLS", mode);
+            for name in [
+                "TMUX",
+                "STY",
+                "SSH_CONNECTION",
+                "SSH_CLIENT",
+                "SSH_TTY",
+                "LC_ALL",
+                "LC_CTYPE",
+            ] {
+                command.env_remove(name);
+            }
+            let mut session = Session::spawn(command)?;
+            session.set_expect_timeout(Some(Duration::from_secs(5)));
+            let expected = if mode == "nerd" {
+                format!("\u{f07b} ~/prompt-fixture {branch}")
+            } else {
+                format!("~/prompt-fixture {branch}")
+            };
+            expect_frame(&mut session, &expected)?;
+            session.send_line("exit")?;
+            session.expect(expectrl::Eof)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn restart_applies_the_theme_without_repeating_the_shell_prompt_hook() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("theme.lua");
+        let inputrc = temp.path().join("inputrc");
+        let continuation_log = temp.path().join("continuation.log");
+        fs::write(&inputrc, "")?;
+        fs::write(
+            &config,
+            r##"
+            local b = require("blush")
+            local input = b.ui.input
+            local theme = b.ui.theme
+            local ticket, round, restarts = nil, 0, 0
+            b.history.enable_sharing(false)
+            b.ui.prompt.set_provider(function()
+                round = round + 1
+                return ("[r%d:h%s:%s] "):format(
+                    round, b.shell.env("BLUSH_TEST_PROMPTS"), ticket and ticket:status() or "none"
+                )
+            end)
+            input.bind({ key = "s", alt = true }, function()
+                restarts = restarts + 1
+                theme.patch({ prompt = { left = { fg = "#010203" } }, input = { background = "#0b0c0d" } })
+                ticket = assert(input.restart({ draft = restarts == 1 and "keep" or "clear" }))
+                assert(ticket:status() == "queued")
+            end)
+        "##,
+        )?;
+
+        let mut command = super::blush_with_home(temp.path());
+        command
+            .arg("--config")
+            .arg(config)
+            .env("TERM", "xterm-256color")
+            .env("INPUTRC", inputrc)
+            .env("BLUSH_TEST_PS2_LOG", &continuation_log)
+            .env(
+                "PS2",
+                "$(printf x >> \"$BLUSH_TEST_PS2_LOG\")[continuation] ",
+            )
+            .env(
+                "PROMPT_COMMAND",
+                "BLUSH_TEST_PROMPTS=$((BLUSH_TEST_PROMPTS + 1))",
+            )
+            .env_remove("BLUSH_TEST_PROMPTS");
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "[r1:h1:none] ")?;
+        session.send_line("if true; then")?;
+        expect_frame(&mut session, "[continuation] ")?;
+        session.send("echo keptX")?;
+        session.send("\x02")?;
+        session.send("\x1bs")?;
+        let frame = expect_frame(&mut session, "[r2:h1:applied] ")?;
+        assert!(
+            frame
+                .windows(b"\x1b[38;2;1;2;3m".len())
+                .any(|window| window == b"\x1b[38;2;1;2;3m")
+        );
+        expect_frame(&mut session, "[continuation] ")?;
+        let frame = expect_frame(&mut session, "kept")?;
+        let background = b"48;2;11;12;13";
+        assert!(
+            frame
+                .windows(background.len())
+                .any(|window| window == background),
+            "{:?}",
+            String::from_utf8_lossy(&frame)
+        );
+        assert_eq!(fs::read_to_string(&continuation_log)?, "x");
+        session.send("A\x05\r")?;
+        expect_frame(&mut session, "[continuation] ")?;
+        session.send_line("fi")?;
+        expect_frame(&mut session, "keptAX\r\n")?;
+        expect_frame(&mut session, "[r3:h2:applied] ")?;
+        assert_eq!(fs::read_to_string(continuation_log)?, "xx");
+
+        session.send("echo discarded\x1bs")?;
+        expect_frame(&mut session, "[r4:h2:applied] ")?;
+        session.send_line("echo cleared")?;
+        expect_frame(&mut session, "cleared\r\n")?;
+        expect_frame(&mut session, "[r5:h3:applied] ")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
+    #[test]
+    fn restart_replaces_the_draft_and_positions_the_cursor() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("restart.lua");
+        let inputrc = temp.path().join("inputrc");
+        fs::write(&inputrc, "")?;
+        fs::write(
+            &config,
+            r#"
+            local b = require("blush")
+            local input = b.ui.input
+            local ticket, round, restarts = nil, 0, 0
+            b.history.enable_sharing(false)
+            b.ui.prompt.set_provider(function()
+                round = round + 1
+                return ("[r%d:%s] "):format(round, ticket and ticket:status() or "none")
+            end)
+            input.bind({ key = "s", alt = true }, function()
+                restarts = restarts + 1
+                local draft = restarts == 1
+                    and { text = "echo first\necho 猫X", cursor = #"echo first\necho 猫" }
+                    or { text = "echo at-end" }
+                ticket = assert(input.restart({ draft = draft }))
+                assert(ticket:status() == "queued")
+            end)
+        "#,
+        )?;
+
+        let mut command = super::blush_with_home(temp.path());
+        command
+            .arg("--config")
+            .arg(config)
+            .env("TERM", "xterm-256color")
+            .env("INPUTRC", inputrc)
+            .env_remove("PROMPT_COMMAND");
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "[r1:none] ")?;
+        session.send("echo old-draft\x1bs")?;
+        expect_frame(&mut session, "[r2:applied] ")?;
+        session.send_line("A")?;
+        expect_frame(&mut session, "猫AX\r\n")?;
+        expect_frame(&mut session, "[r3:applied] ")?;
+
+        session.send("\x1bs")?;
+        expect_frame(&mut session, "[r4:applied] ")?;
+        session.send_line("Z")?;
+        expect_frame(&mut session, "at-endZ\r\n")?;
+        expect_frame(&mut session, "[r5:applied] ")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
+    #[test]
+    fn update_transforms_the_live_draft_and_optionally_restarts() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("update.lua");
+        let inputrc = temp.path().join("inputrc");
+        fs::write(&inputrc, "")?;
+        fs::write(
+            &config,
+            r##"
+            local b = require("blush")
+            local input = b.ui.input
+            local ticket, round, keys = nil, 0, 0
+            b.history.enable_sharing(false)
+            b.ui.prompt.set_provider(function()
+                round = round + 1
+                return ("[r%d:%s] "):format(round, ticket and ticket:status() or "none")
+            end)
+            input.bind({ key = "s", alt = true }, function()
+                keys = keys + 1
+                if keys == 1 then
+                    local skipped, reason = input.update(function() return nil end, true)
+                    assert(skipped == nil and reason == "skipped")
+                    ticket = assert(input.update(function(draft)
+                        assert(draft.text == "echo 猫X" and draft.cursor == #draft.text)
+                        return { cursor = #"echo 猫" }
+                    end, false))
+                elseif keys == 2 then
+                    b.ui.theme.patch("prompt.left.fg", "#010203")
+                    ticket = assert(input.update(function(draft)
+                        return { text = draft.text .. "-end" }
+                    end, true))
+                else
+                    ticket = assert(input.update(function()
+                        input.update({ text = "echo safe" })
+                        return { text = "echo discarded" }
+                    end, { restart = true }))
+                end
+                assert(ticket:status() == "queued")
+            end)
+        "##,
+        )?;
+
+        let mut command = super::blush_with_home(temp.path());
+        command
+            .arg("--config")
+            .arg(config)
+            .env("TERM", "xterm-256color")
+            .env("INPUTRC", inputrc)
+            .env_remove("PROMPT_COMMAND");
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "[r1:none] ")?;
+        session.send("echo 猫X")?;
+        expect_frame(&mut session, "猫X")?;
+        session.send("\x1bsA\r")?;
+        expect_frame(&mut session, "猫AX\r\n")?;
+        expect_frame(&mut session, "[r2:applied] ")?;
+
+        session.send("echo at\x1bs")?;
+        let frame = expect_frame(&mut session, "[r3:applied] ")?;
+        let color = b"\x1b[38;2;1;2;3m";
+        assert!(frame.windows(color.len()).any(|window| window == color));
+        session.send_line("Z")?;
+        expect_frame(&mut session, "at-endZ\r\n")?;
+        expect_frame(&mut session, "[r4:applied] ")?;
+
+        session.send("\x1bsZ\r")?;
+        expect_frame(&mut session, "safeZ\r\n")?;
+        expect_frame(&mut session, "[r5:stale] ")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
+    #[test]
+    fn presentation_providers_share_preview_changes_and_refresh_without_expanding_ps1()
+    -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("presentation.lua");
+        let inputrc = temp.path().join("inputrc");
+        fs::write(&inputrc, r#""\e[A": history-search-backward"#)?;
+        fs::write(
+            &config,
+            r##"
+            local b = require("blush")
+            local ui = b.ui
+            b.history.enable_sharing(false)
+            ui.enable_history_suggestion_navigation(true)
+
+            ui.prompt.set_provider(function(ctx)
+                assert(b.shell.original_prompt() == ctx.default.left)
+                if ctx.preview and ctx.preview.text == "echo saved" and ctx.text == "ec" then
+                    assert(#ctx.reasons == 1 and ctx.reasons[1].kind == "preview_changed")
+                    assert(ctx.default.left == "[native:2] ")
+                    return { left = "[preview:2] " }
+                end
+            end, { triggers = { "preview_changed" } })
+
+            ui.highlight.set_provider(function(ctx)
+                if ctx.text ~= "ec" or not ctx.preview or ctx.preview.text ~= "echo saved" then return end
+                local function name(tree)
+                    return tree.children[1].children[1].children[1].children[1].name
+                end
+                assert(name(ctx.ast) == "ec" and name(ctx.preview.ast) == "echo")
+                assert(ctx.preview.edit.start == 2 and ctx.preview.edit.stop == 2)
+                assert(ctx.default.spans[1].kind == "builtin")
+                return {
+                    draft = {{ start = 0, stop = 2, style = { fg = "#010203" } }},
+                    preview = {{ start = 0, stop = #ctx.preview.text, style = { fg = "#040506" } }},
+                }
+            end, { ast = true, triggers = { "preview_changed" } })
+            assert(not pcall(ui.highlight.set_provider, function() end, { triggers = { [2] = "input_started" } }))
+            assert(not pcall(ui.prompt.set_provider, function() end, { triggers = { "timer" } }))
+
+            ui.input.bind({ key = "s", alt = true }, function()
+                ui.highlight.set_provider(nil)
+                ui.prompt.set_provider(function(ctx)
+                    assert(ctx.default.left == "[native:2] ")
+                    assert(ctx.reasons[1].kind == "input_started")
+                    return "[reopened:2] "
+                end)
+                assert(ui.input.update({}, true))
+            end)
+        "##,
+        )?;
+
+        let mut command = super::blush_with_home(temp.path());
+        command
+            .arg("--config")
+            .arg(config)
+            .env("TERM", "xterm-256color")
+            .env("INPUTRC", inputrc)
+            .env(
+                "PROMPT_COMMAND",
+                "BLUSH_TEST_PROMPTS=$((BLUSH_TEST_PROMPTS + 1))",
+            )
+            .env_remove("BLUSH_TEST_PROMPTS")
+            .env("PS1", "[native:$BLUSH_TEST_PROMPTS] ");
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "[native:1] ")?;
+        session.send_line("history -s 'echo saved'; history -s 'ec-missing other'")?;
+        expect_frame(&mut session, "[native:2] ")?;
+        session.send("ec")?;
+        expect_frame(&mut session, "-missing other")?;
+        session.send("\x1b[A")?;
+        expect_frame(&mut session, "[preview:2] ")?;
+        expect_frame(&mut session, "38;2;1;2;3")?;
+        expect_frame(&mut session, "38;2;4;5;6")?;
+        expect_frame(&mut session, "ho saved")?;
+        session.send("\x1bs")?;
+        expect_frame(&mut session, "[reopened:2] ")?;
+        session.send_line("\x15exit")?;
+        session.expect(expectrl::Eof)?;
         Ok(())
     }
 }
@@ -151,6 +823,10 @@ fn prefers_dot_blush_and_loads_modules_from_its_lua_directory() -> anyhow::Resul
         assert(b.shell.env("BLUSH_TEST_VALUE") == "from-brush")
         assert(b.shell.env("BLUSH_TEST_MISSING") == nil)
         assert(blush == nil and b.ui.set_prompt_provider == nil and b.shell.prompt == nil)
+        assert(type(b.shell.original_prompt) == "function")
+        assert(not pcall(b.shell.original_prompt))
+        b.ui.prompt.set_provider(function() return b.shell.original_prompt() end)
+        b.ui.prompt.set_provider(nil)
         local message = require("options")
         print(message)
     "#,

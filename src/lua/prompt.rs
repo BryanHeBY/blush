@@ -1,0 +1,671 @@
+//! Rust implementation of the independent blush.prompt Lua module.
+
+mod git;
+mod layout;
+mod location;
+mod modules;
+mod preset;
+mod probe;
+mod project;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+    time::{Duration, Instant, SystemTime},
+};
+
+use brush_interactive::{
+    session::{InputRoundId, InputRoundSnapshot},
+    theme::StylePatch,
+};
+use mlua::{Function, Lua, Table, UserData, Value};
+
+use super::{
+    State, presentation,
+    query::{Query, QueryCache, QueryEnvironment, QueryPolicy, QueryResult, RefreshTarget},
+    symbols,
+    theme::apply_style_fields,
+};
+use layout::{Layout, Segment};
+use modules::{Module, Outcome, Predicate};
+
+struct Runtime {
+    state: Weak<Mutex<State>>,
+    queries: Arc<QueryCache>,
+    projects: Arc<probe::Cache<PathBuf, project::Directory>>,
+    locations: location::Cache,
+    environment: Mutex<Option<(u64, QueryEnvironment)>>,
+    timer: Mutex<Option<Timer>>,
+}
+
+struct Timer {
+    round: InputRoundId,
+    deadline: Instant,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct LuaModule(Module);
+
+impl UserData for LuaModule {}
+
+struct Context<'a> {
+    lua: &'a Table,
+    round: Option<Arc<InputRoundSnapshot>>,
+    refresh: Option<RefreshTarget>,
+    fallback_cwd: PathBuf,
+    status: u8,
+    duration_ms: Option<u64>,
+    jobs: usize,
+    width: Option<usize>,
+    color: bool,
+    symbols: symbols::Selection,
+    round_clock: Option<Arc<str>>,
+}
+
+impl Context<'_> {
+    fn cwd(&self) -> &Path {
+        self.round
+            .as_ref()
+            .map_or(self.fallback_cwd.as_path(), |round| {
+                &round.session.working_dir
+            })
+    }
+
+    fn env(&self, name: &str) -> Option<&str> {
+        self.round.as_ref()?.env(name)
+    }
+
+    fn home(&self) -> Option<&str> {
+        self.round.as_deref().and_then(round_home)
+    }
+
+    fn is_ssh(&self) -> bool {
+        ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"]
+            .iter()
+            .any(|name| self.env(name).is_some_and(|value| !value.is_empty()))
+    }
+
+    fn hostname(&self) -> Option<&str> {
+        ["HOSTNAME", "COMPUTERNAME"]
+            .iter()
+            .filter_map(|name| self.env(name))
+            .find(|host| !host.trim().is_empty())
+    }
+
+    fn glyph(&self, name: &'static str) -> &'static str {
+        self.symbols.get(name).expect("built-in prompt symbol")
+    }
+}
+
+fn round_home(round: &InputRoundSnapshot) -> Option<&str> {
+    let home = round.env("HOME").filter(|home| !home.is_empty());
+    #[cfg(windows)]
+    let home = home.or_else(|| round.env("USERPROFILE").filter(|home| !home.is_empty()));
+    home
+}
+
+impl Runtime {
+    fn context<'a>(&self, lua: &'a Table, symbols: symbols::Mode) -> mlua::Result<Context<'a>> {
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| mlua::Error::runtime("Blush session ended"))?;
+        let round = super::round_snapshot(&state);
+        let refresh = RefreshTarget::current(&state);
+        let (color, symbols, round_clock) = {
+            let state = state.lock().unwrap();
+            (
+                state.color,
+                state.symbols.select(symbols),
+                state.round_clock.clone(),
+            )
+        };
+        Ok(Context {
+            round,
+            refresh,
+            fallback_cwd: lua
+                .get::<Option<String>>("cwd")?
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            status: lua
+                .get::<Option<u8>>("last_exit_status")?
+                .unwrap_or_default(),
+            duration_ms: lua.get("last_command_duration_ms")?,
+            jobs: lua.get::<Option<usize>>("jobs")?.unwrap_or_default(),
+            width: lua.get("width")?,
+            color,
+            symbols,
+            round_clock,
+            lua,
+        })
+    }
+
+    fn directory(&self, ctx: &Context<'_>) -> Option<Arc<project::Directory>> {
+        self.projects.get(
+            ctx.cwd().to_path_buf(),
+            project::TTL,
+            ctx.refresh.clone(),
+            |path| project::scan(path),
+        )
+    }
+
+    fn query(
+        &self,
+        ctx: &Context<'_>,
+        argv: &[String],
+        ttl: Duration,
+        timeout: Duration,
+        refresh_each_round: bool,
+    ) -> mlua::Result<Option<Arc<QueryResult>>> {
+        let Some(round) = &ctx.round else {
+            return Ok(None);
+        };
+        let Some((program, args)) = argv.split_first() else {
+            return Ok(None);
+        };
+        let env = {
+            let mut cached = self.environment.lock().unwrap();
+            if cached.as_ref().is_none_or(|(id, _)| *id != round.round) {
+                *cached = Some((round.round, Query::round_env(round)));
+            }
+            // Built-in and custom probes share the captured environment on all redraws.
+            cached.as_ref().unwrap().1.clone()
+        };
+        self.queries.refresh(
+            Query::with_round_env(round, env, program.clone(), args.to_vec()),
+            QueryPolicy {
+                ttl,
+                timeout,
+                refresh: ctx.refresh.clone(),
+                refresh_each_round,
+            },
+        )
+    }
+
+    fn command(
+        &self,
+        ctx: &Context<'_>,
+        argv: &[String],
+        ttl: Duration,
+        timeout: Duration,
+    ) -> Outcome {
+        match self.query(ctx, argv, ttl, timeout, false) {
+            Ok(Some(result)) => match result.as_ref() {
+                Ok(output) if output.status.success() => Outcome::Show(layout::literal(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                )),
+                Ok(output) => Outcome::Failed(format!("command {}", output.status)),
+                Err(error) => Outcome::Failed(error.to_string()),
+            },
+            Ok(None) => Outcome::Pending,
+            Err(error) => Outcome::Failed(error.to_string()),
+        }
+    }
+
+    fn tick(&self, ctx: &Context<'_>, interval: Duration) {
+        let Some(refresh) = ctx.refresh.clone() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let elapsed = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        let delay = Duration::from_millis(
+            (interval.as_millis() - elapsed.as_millis() % interval.as_millis()) as u64,
+        );
+        let deadline = Instant::now() + delay;
+        let mut timer = self.timer.lock().unwrap();
+        if timer.as_ref().is_some_and(|timer| {
+            timer.round == refresh.round()
+                && timer.deadline > Instant::now()
+                && timer.deadline <= deadline
+                && !timer.task.is_finished()
+        }) {
+            return;
+        }
+        let round = refresh.round();
+        let task = runtime
+            .spawn(async move {
+                tokio::time::sleep_until(deadline.into()).await;
+                refresh.notify();
+            })
+            .abort_handle();
+        *timer = Some(Timer {
+            round,
+            deadline,
+            task,
+        });
+    }
+}
+
+#[derive(Default)]
+struct LayoutSpec {
+    left: Vec<Module>,
+    right: Vec<Module>,
+    continuation: Option<Vec<Module>>,
+    transient: Option<Vec<Module>>,
+}
+
+struct Spec {
+    base: LayoutSpec,
+    profiles: Vec<(Predicate, LayoutSpec)>,
+    separator: String,
+    accent: bool,
+    palette: HashMap<String, StylePatch>,
+    symbols: symbols::Mode,
+}
+
+impl Spec {
+    fn classic_layout(lua: &Lua, options: Table) -> mlua::Result<Self> {
+        let with_icon = |name| Module::parse(name, &lua.create_table_from([("icon", true)])?);
+        let plain = |name| Module::parse(name, &lua.create_table()?);
+        let transient = lua.create_table_from([("icon", true), ("mark_failure", false)])?;
+        transient.set("style", lua.create_table_from([("fg", "bright_black")])?)?;
+        Ok(Self {
+            base: LayoutSpec {
+                left: vec![
+                    with_icon("ssh")?,
+                    with_icon("directory")?,
+                    with_icon("git")?,
+                    plain("line_break")?,
+                    with_icon("character")?,
+                ],
+                right: status_modules(lua)?,
+                transient: Some(vec![Module::parse("character", &transient)?]),
+                continuation: None,
+            },
+            profiles: Vec::new(),
+            separator: " ".into(),
+            accent: true,
+            palette: HashMap::new(),
+            symbols: symbol_mode(&options)?,
+        })
+    }
+
+    fn parse(lua: &Lua, table: Table) -> mlua::Result<Self> {
+        let preset: Option<String> = table.get("preset")?;
+        let accent = match preset.as_deref() {
+            Some("plain") => false,
+            Some("accent") | None => true,
+            Some(_) => {
+                return Err(mlua::Error::runtime(
+                    "prompt preset must be plain or accent",
+                ));
+            }
+        };
+        let mut palette = HashMap::new();
+        if let Some(styles) = table.get::<Option<Table>>("palette")? {
+            for entry in styles.pairs::<String, Table>() {
+                let (name, style) = entry?;
+                let mut patch = StylePatch::default();
+                apply_style_fields(&mut patch, style, &name)?;
+                palette.insert(name, patch);
+            }
+        }
+        let mut profiles = Vec::new();
+        if let Some(profiles_table) = table.get::<Option<Table>>("profiles")? {
+            for profile in profiles_table.sequence_values::<Table>() {
+                let profile = profile?;
+                profiles.push((
+                    Predicate::parse(profile.get("when")?)?,
+                    LayoutSpec::parse(lua, &profile)?,
+                ));
+            }
+        }
+        Ok(Self {
+            base: LayoutSpec::parse(lua, &table)?,
+            profiles,
+            separator: table
+                .get::<Option<String>>("separator")?
+                .unwrap_or_else(|| " ".into()),
+            accent,
+            palette,
+            symbols: symbol_mode(&table)?,
+        })
+    }
+
+    fn render(
+        &self,
+        lua: &Lua,
+        rt: &Runtime,
+        context: Table,
+        explain: bool,
+    ) -> mlua::Result<Table> {
+        let ctx = rt.context(&context, self.symbols)?;
+        let selected = self
+            .profiles
+            .iter()
+            .find(|(when, _)| matches!(when.matches(rt, &ctx), Ok(Some(true))))
+            .map_or(&self.base, |(_, spec)| spec);
+        let mut diagnostics = Vec::new();
+        let mut layout = Layout {
+            left: self.collect(rt, &ctx, &selected.left, &mut diagnostics, explain),
+            right: self.collect(rt, &ctx, &selected.right, &mut diagnostics, explain),
+        };
+        layout.fit(ctx.width, &self.separator, |index| {
+            let (_, status, detail) = &mut diagnostics[index];
+            *status = "hidden";
+            *detail = "terminal width".into();
+        });
+        let result = lua.create_table()?;
+        result.set(
+            "left",
+            layout::format(&layout.left, &self.separator, ctx.color),
+        )?;
+        result.set(
+            "right",
+            layout::format(&layout.right, &self.separator, ctx.color),
+        )?;
+        for (name, modules) in [
+            ("continuation", &selected.continuation),
+            ("transient", &selected.transient),
+        ] {
+            if let Some(modules) = modules {
+                let segments = self.collect(rt, &ctx, modules, &mut diagnostics, explain);
+                result.set(name, layout::format(&segments, &self.separator, ctx.color))?;
+            }
+        }
+        if explain {
+            let entries = diagnostics
+                .into_iter()
+                .map(|(name, status, detail)| {
+                    lua.create_table_from([
+                        ("module", name),
+                        ("status", status.into()),
+                        ("detail", detail),
+                    ])
+                })
+                .collect::<mlua::Result<Vec<_>>>()?;
+            result.set("modules", lua.create_sequence_from(entries)?)?;
+        }
+        Ok(result)
+    }
+
+    fn collect(
+        &self,
+        rt: &Runtime,
+        ctx: &Context<'_>,
+        modules: &[Module],
+        diagnostics: &mut Vec<(String, &'static str, String)>,
+        explain: bool,
+    ) -> Vec<Segment> {
+        let mut segments = Vec::new();
+        for module in modules {
+            let (status, detail) = match module.evaluate(rt, ctx) {
+                Outcome::Show(text) => {
+                    let mut style = module.base_style(self.accent, ctx.status);
+                    if let Some(palette) = self.palette.get(&module.name) {
+                        style = palette.apply(style);
+                    }
+                    let detail = if explain { text.clone() } else { String::new() };
+                    let mut segment =
+                        Segment::new(text, module.priority, module.style.apply(style));
+                    segment.diagnostic_index = explain.then_some(diagnostics.len());
+                    segments.push(segment);
+                    ("shown", detail)
+                }
+                Outcome::Hidden(reason) => (
+                    "hidden",
+                    if explain {
+                        reason.into()
+                    } else {
+                        String::new()
+                    },
+                ),
+                Outcome::Pending => ("pending", String::new()),
+                Outcome::Failed(error) => ("failed", error),
+            };
+            if explain {
+                diagnostics.push((module.name.clone(), status, detail));
+            }
+        }
+        segments
+    }
+}
+
+fn status_modules(lua: &Lua) -> mlua::Result<Vec<Module>> {
+    let duration = lua.create_table_from([("min_ms", 1000)])?;
+    duration.set("icon", true)?;
+    Ok(vec![
+        Module::parse("jobs", &lua.create_table_from([("icon", true)])?)?,
+        Module::parse("duration", &duration)?,
+        Module::parse("status", &lua.create_table()?)?,
+    ])
+}
+
+fn symbol_mode(options: &Table) -> mlua::Result<symbols::Mode> {
+    symbols::Mode::parse(options.get::<Option<String>>("symbols")?.as_deref())
+}
+
+impl LayoutSpec {
+    fn parse(lua: &Lua, table: &Table) -> mlua::Result<Self> {
+        Ok(Self {
+            left: parse_modules(lua, table.get("left")?)?.unwrap_or_default(),
+            right: parse_modules(lua, table.get("right")?)?.unwrap_or_default(),
+            continuation: parse_modules(lua, table.get("continuation")?)?,
+            transient: parse_modules(lua, table.get("transient")?)?,
+        })
+    }
+}
+
+fn parse_modules(lua: &Lua, value: Value) -> mlua::Result<Option<Vec<Module>>> {
+    let parse = |element| match element {
+        Value::UserData(module) => Ok(module.borrow::<LuaModule>()?.0.clone()),
+        Value::String(text) => Module::parse("text", &lua.create_table_from([("text", text)])?),
+        _ => Err(mlua::Error::runtime(
+            "expected a prompt module or literal text",
+        )),
+    };
+    match value {
+        Value::Nil => Ok(None),
+        Value::Table(list) => list
+            .sequence_values::<Value>()
+            .map(|item| parse(item?))
+            .collect::<mlua::Result<_>>()
+            .map(Some),
+        element => Ok(Some(vec![parse(element)?])),
+    }
+}
+
+fn default_provider(
+    lua: &Lua,
+    runtime: Arc<Runtime>,
+    options: Option<Table>,
+    workspace: bool,
+) -> mlua::Result<Function> {
+    let spec = preset::DefaultPrompt::parse(
+        lua,
+        options.map_or_else(|| lua.create_table(), Ok)?,
+        workspace,
+    )?;
+    lua.create_function(move |lua, context: Table| {
+        if context.get::<Option<bool>>("at_windows_virtual_root")? == Some(true) {
+            return Ok(None);
+        }
+        spec.render(lua, &runtime, context).map(Some)
+    })
+}
+
+fn classic_provider(
+    lua: &Lua,
+    runtime: Arc<Runtime>,
+    options: Option<Table>,
+) -> mlua::Result<Function> {
+    let spec = Spec::classic_layout(lua, options.map_or_else(|| lua.create_table(), Ok)?)?;
+    lua.create_function(move |lua, context: Table| {
+        if context.get::<Option<bool>>("at_windows_virtual_root")? == Some(true) {
+            return Ok(None);
+        }
+        spec.render(lua, &runtime, context, false).map(Some)
+    })
+}
+
+pub(super) fn install(lua: &Lua, state: &Arc<Mutex<State>>) -> mlua::Result<()> {
+    let package: Table = lua.globals().get("package")?;
+    let loaded: Table = package.get("loaded")?;
+    let module = lua.create_table()?;
+    let runtime = Arc::new(Runtime {
+        state: Arc::downgrade(state),
+        queries: Arc::default(),
+        projects: Arc::default(),
+        locations: location::Cache::default(),
+        environment: Mutex::new(None),
+        timer: Mutex::new(None),
+    });
+    for name in [
+        "directory",
+        "git",
+        "status",
+        "duration",
+        "character",
+        "time",
+        "ssh",
+        "jobs",
+        "python",
+        "node",
+        "rust",
+        "go",
+        "nix",
+        "custom",
+        "text",
+        "line_break",
+    ] {
+        module.set(
+            name,
+            lua.create_function(move |lua, options: Option<Table>| {
+                let options = options.map_or_else(|| lua.create_table(), Ok)?;
+                lua.create_userdata(LuaModule(Module::parse(name, &options)?))
+            })?,
+        )?;
+    }
+    let render = runtime.clone();
+    module.set(
+        "location",
+        lua.create_function(move |lua, ()| {
+            let Some(state) = render.state.upgrade() else {
+                return Ok(None);
+            };
+            let Some(round) = super::round_snapshot(&state) else {
+                return Ok(None);
+            };
+            let cwd = &round.session.working_dir;
+            let facts = render.locations.lookup(
+                cwd,
+                round_home(&round),
+                true,
+                RefreshTarget::current(&state),
+            );
+            let table = lua.create_table()?;
+            table.set("path", cwd.to_string_lossy().as_ref())?;
+            table.set("at_home", facts.at_home)?;
+            table.set("username", facts.username())?;
+            if let Some(volume) = facts.volume.as_deref() {
+                table.set("volume", volume.kind.name())?;
+                table.set("filesystem", volume.filesystem.as_deref())?;
+                table.set(
+                    "mount_point",
+                    volume
+                        .mount_point
+                        .as_ref()
+                        .map(|path| path.to_string_lossy()),
+                )?;
+            }
+            Ok(Some(table))
+        })?,
+    )?;
+    let render = runtime.clone();
+    module.set(
+        "compose",
+        lua.create_function(move |lua, options: Table| {
+            let spec = Spec::parse(lua, options)?;
+            let render = render.clone();
+            lua.create_function(move |lua, context: Table| {
+                spec.render(lua, &render, context, false)
+            })
+        })?,
+    )?;
+    let use_default_prompt = state.lock().unwrap().use_default_prompt;
+    let workspace = false;
+    for (name, classic) in [("default", false), ("classic", true)] {
+        let render = runtime.clone();
+        module.set(
+            name,
+            lua.create_function(move |lua, options: Option<Table>| {
+                if classic {
+                    classic_provider(lua, render.clone(), options)
+                } else {
+                    default_provider(lua, render.clone(), options, workspace)
+                }
+            })?,
+        )?;
+    }
+    if use_default_prompt {
+        let provider = default_provider(lua, runtime.clone(), None, workspace)?;
+        state.lock().unwrap().providers.default_prompt = Some(presentation::prompt_provider(
+            lua,
+            provider,
+            Vec::new(),
+            true,
+        ));
+    }
+    module.set(
+        "explain",
+        lua.create_function(move |lua, (options, context): (Table, Table)| {
+            Spec::parse(lua, options)?.render(lua, &runtime, context, true)
+        })?,
+    )?;
+    loaded.set("blush.prompt", module)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composes_profiles_and_explains_hidden_modules() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let state = Arc::new(Mutex::new(State::default()));
+        install(&lua, &state)?;
+        lua.load(
+            r#"
+local p = require("blush.prompt")
+local options = {
+    preset = "plain",
+    left = "fallback",
+    profiles = {{
+        when = function(ctx) return ctx.cwd == "/project" end,
+        left = {
+            "work",
+            p.custom { name = "lua", render = function(ctx) return ctx.cwd end },
+            p.text { name = "disabled", text = "hidden", when = false },
+            p.character(),
+        },
+        right = { p.text { name = "right", text = "extra", priority = 0 } },
+        continuation = "more> ",
+        transient = "cmd> ",
+    }},
+}
+local provider = p.compose(options)
+assert(provider({ cwd = "/other" }).left == "fallback")
+local context = { cwd = "/project", last_exit_status = 1, width = 19 }
+local rendered = provider(context)
+assert(rendered.left == "work /project !> " and rendered.right == "")
+assert(rendered.continuation == "more> " and rendered.transient == "cmd> ")
+local report = p.explain(options, context)
+assert(report.modules[2].module == "lua" and report.modules[2].status == "shown")
+assert(report.modules[3].module == "disabled" and report.modules[3].status == "hidden")
+assert(report.modules[5].module == "right" and report.modules[5].detail == "terminal width")
+"#,
+        )
+        .exec()
+    }
+}

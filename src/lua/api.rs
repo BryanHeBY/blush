@@ -6,7 +6,7 @@ use crate::ShellRef;
 use mlua::{IntoLua, Lua, LuaSerdeExt as _, MultiValue, Table, Value, serde::SerializeOptions};
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{LiveSession, State};
+use super::{LiveSession, NativePrompt, State};
 use crate::config::{Config, WriteMode};
 
 pub(super) fn install(
@@ -20,6 +20,24 @@ pub(super) fn install(
     let shell = lua.create_table()?;
     let windows = lua.create_table()?;
     let terminal = lua.create_table()?;
+    super::theme::install(lua, &ui, state)?;
+    super::input::install(lua, &ui, state)?;
+
+    super::presentation::install(lua, &ui, state)?;
+    super::symbols::install(lua, state)?;
+    super::prompt::install(lua, state)?;
+    shell.set(
+        "original_prompt",
+        lua.create_function(|lua, ()| {
+            let prompt = lua.app_data_ref::<NativePrompt>().ok_or_else(|| {
+                mlua::Error::runtime(
+                    "b.shell.original_prompt() is only available in a prompt callback",
+                )
+            })?;
+            lua.create_string(&prompt.0)
+        })?,
+    )?;
+    super::query::install(lua, &shell, brush, state)?;
     let brush = brush.map(Arc::downgrade).unwrap_or_default();
     let round_state = state.clone();
     shell.set(

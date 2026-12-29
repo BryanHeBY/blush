@@ -67,6 +67,11 @@ impl GlyphMask {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn merge(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
     fn contains(self, point: char) -> bool {
         NERD_POINTS
             .iter()
@@ -90,6 +95,11 @@ impl FontCoverage {
             regular: available,
             bold: available,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_icons(self) -> bool {
+        self.regular.0 != 0 || self.bold.0 != 0
     }
 }
 

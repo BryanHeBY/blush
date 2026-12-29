@@ -224,7 +224,7 @@ Git and version commands run outside the input path with time and output limits.
 | `name`, `term`, `program`, `layered` | Effective terminal name, `TERM`, `TERM_PROGRAM`, and whether SSH or a multiplexer sits between Blush and the terminal. |
 | `locale`, `utf8` | Effective locale from the startup environment and whether it declares UTF-8. |
 | `symbols.mode`, `symbols.source` | Selected glyph policy and the reason it was selected. |
-| `glyphs.nerd_font`, `glyphs.emoji` | Each table provides `support` (`unknown`, `likely`, `supported`, or `unsupported`) and `source` (`unknown`, `terminal_default`, or `configured`). |
+| `glyphs.nerd_font`, `glyphs.emoji` | Each table provides `support` (`unknown`, `likely`, `supported`, or `unsupported`) and `source` (`unknown`, `terminal_default`, `fontconfig`, or `configured`). |
 
 `require("blush.symbols")` exposes the same catalog to Lua scripts, including `home`, `folder`, `folder.open`, `drive.external`, `drive.network`, `file`, `file.document`, `git.branch`, `git.ahead`, `git.behind`, `prompt`, `warning`, and `error`.
 
@@ -239,7 +239,9 @@ local git_prefix = branch_icon ~= "" and branch_icon or "git:"
 local folder_icon = s.icon("folder", "auto", true) -- nil if there is no icon for bold text
 ```
 
-The available symbol modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. `auto` uses Nerd Font glyphs when coverage is declared or suggested by the bundled fonts in a direct WezTerm, Kitty, or Ghostty session. Otherwise it uses Unicode if the locale declares UTF-8, or ASCII. SSH and multiplexers suppress automatic font hints. Emoji remain opt-in.
+The available symbol modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. `auto` uses Nerd Font glyphs when coverage is declared, found in the Foot font configuration, or suggested by the bundled fonts in a direct WezTerm, Kitty, or Ghostty session. Otherwise it uses Unicode if the locale declares UTF-8, or ASCII. SSH and multiplexers suppress automatic font hints. Emoji remain opt-in.
+
+On Linux, Blush recognizes a Foot ancestor even when `TERM=xterm-256color`. It checks Foot's configuration, including `include` files, normal and bold fonts, and font overrides visible on the terminal process's command line. `fc-match` runs in the background and requests a redraw when coverage is ready. Per-window overrides applied by a separate `footclient` may only be known to Foot itself.
 
 `symbols.get(name[, mode])` returns a glyph or its text fallback. `symbols.icon(name[, mode[, bold]])` returns just the icon or `nil` so a Lua prompt can supply its own fallback. Leave the mode as `"auto"` to keep per-glyph detection. An explicit `"nerd"` mode or a positive Nerd Font declaration bypasses that filtering.
 

@@ -1,5 +1,8 @@
 //! Captures terminal capabilities and resolves the glyph policy used by Lua and prompts.
 
+#[cfg(target_os = "linux")]
+mod foot;
+
 use std::{
     env,
     sync::{Arc, Mutex},
@@ -26,6 +29,8 @@ pub(super) struct GlyphOverrides {
 enum GlyphSupport {
     Configured(bool),
     TerminalDefault,
+    #[cfg(target_os = "linux")]
+    FontConfig(FontCoverage),
     Unknown,
 }
 
@@ -35,6 +40,8 @@ impl GlyphSupport {
             Self::Configured(true) => ("supported", "configured"),
             Self::Configured(false) => ("unsupported", "configured"),
             Self::TerminalDefault => ("likely", "terminal_default"),
+            #[cfg(target_os = "linux")]
+            Self::FontConfig(_) => ("likely", "fontconfig"),
             Self::Unknown => ("unknown", "unknown"),
         };
         lua.create_table_from([("support", support), ("source", source)])
@@ -51,11 +58,32 @@ pub(super) struct Capabilities {
     layered: bool,
     nerd_font_hint: bool,
     frontend: Option<&'static str>,
+    #[cfg(target_os = "linux")]
+    foot: Option<foot::FontProbe>,
 }
 
 impl Capabilities {
     pub(super) fn capture(tty: bool) -> Self {
-        Self::detect(tty, |name| env::var(name).ok())
+        let detected = Self::detect(tty, |name| env::var(name).ok());
+        #[cfg(target_os = "linux")]
+        if detected.tty
+            && !detected.layered
+            && !matches!(
+                detected.term.as_deref(),
+                Some("dumb" | "xterm-kitty" | "xterm-ghostty" | "wezterm")
+            )
+        {
+            let mut detected = detected;
+            let invocation = foot::Invocation::from_ancestors()
+                .or_else(|| (detected.frontend == Some("foot")).then(foot::Invocation::default));
+            if let Some(invocation) = invocation {
+                detected.frontend = Some("foot");
+                detected.nerd_font_hint = false;
+                detected.foot = foot::FontProbe::start(invocation);
+            }
+            return detected;
+        }
+        detected
     }
 
     fn detect(tty: bool, read: impl Fn(&str) -> Option<String>) -> Self {
@@ -82,9 +110,11 @@ impl Capabilities {
                 .is_some_and(|p| p.eq_ignore_ascii_case(name))
         };
         let frontend = match term.as_deref() {
+            Some("foot" | "foot-direct") => Some("foot"),
             Some("xterm-kitty") => Some("kitty"),
             Some("xterm-ghostty") => Some("ghostty"),
             Some("wezterm") => Some("wezterm"),
+            _ if named("foot") => Some("foot"),
             _ if named("kitty") => Some("kitty"),
             _ if named("ghostty") => Some("ghostty"),
             _ if named("wezterm") => Some("wezterm"),
@@ -115,12 +145,16 @@ impl Capabilities {
             layered,
             nerd_font_hint,
             frontend,
+            #[cfg(target_os = "linux")]
+            foot: None,
         }
     }
 
     fn name(&self) -> Option<&str> {
         if self.layered {
             self.term.as_deref()
+        } else if self.frontend == Some("foot") {
+            self.frontend
         } else {
             self.program
                 .as_deref()
@@ -130,6 +164,13 @@ impl Capabilities {
     }
 
     fn nerd_font(&self, overrides: GlyphOverrides) -> GlyphSupport {
+        #[cfg(target_os = "linux")]
+        if overrides.nerd_font.is_none()
+            && let Some(coverage) = self.foot.as_ref().and_then(foot::FontProbe::coverage)
+            && coverage.has_icons()
+        {
+            return GlyphSupport::FontConfig(coverage);
+        }
         match overrides.nerd_font {
             Some(supported) => GlyphSupport::Configured(supported),
             None if self.nerd_font_hint => GlyphSupport::TerminalDefault,
@@ -138,21 +179,27 @@ impl Capabilities {
     }
 
     pub(super) fn select(&self, mode: Mode, overrides: GlyphOverrides) -> Selection {
-        let (mode, source) = match (
-            mode,
-            self.tty,
-            self.term.as_deref(),
-            self.nerd_font(overrides),
-        ) {
+        self.select_with_support(mode, self.nerd_font(overrides))
+    }
+
+    fn select_with_support(&self, mode: Mode, support: GlyphSupport) -> Selection {
+        let (mode, source) = match (mode, self.tty, self.term.as_deref(), support) {
             (mode, ..) if mode != Mode::Auto => (mode, "explicit"),
             (_, false, ..) => (Mode::Ascii, "no_terminal"),
             (_, _, Some("dumb"), _) => (Mode::Ascii, "dumb_terminal"),
             (_, _, _, GlyphSupport::Configured(true)) => (Mode::Nerd, "configured"),
             (_, _, _, GlyphSupport::TerminalDefault) => (Mode::Nerd, "terminal_default"),
+            #[cfg(target_os = "linux")]
+            (_, _, _, GlyphSupport::FontConfig(_)) => (Mode::Nerd, "fontconfig"),
             _ if self.utf8 => (Mode::Unicode, "locale"),
             _ => (Mode::Ascii, "fallback"),
         };
-        let coverage = (source == "terminal_default").then(FontCoverage::bundled);
+        let coverage = match (source, support) {
+            ("terminal_default", _) => Some(FontCoverage::bundled()),
+            #[cfg(target_os = "linux")]
+            ("fontconfig", GlyphSupport::FontConfig(coverage)) => Some(coverage),
+            _ => None,
+        };
         Selection {
             mode,
             source,
@@ -170,13 +217,14 @@ impl Capabilities {
         table.set("utf8", self.utf8)?;
         table.set("layered", self.layered)?;
 
-        let selected = self.select(mode, overrides);
+        let support = self.nerd_font(overrides);
+        let selected = self.select_with_support(mode, support);
         table.set(
             "symbols",
             lua.create_table_from([("mode", selected.mode.name()), ("source", selected.source)])?,
         )?;
         let glyphs = lua.create_table()?;
-        glyphs.set("nerd_font", self.nerd_font(overrides).to_lua(lua)?)?;
+        glyphs.set("nerd_font", support.to_lua(lua)?)?;
         let emoji = overrides
             .emoji
             .map_or(GlyphSupport::Unknown, GlyphSupport::Configured);
@@ -187,8 +235,14 @@ impl Capabilities {
 }
 
 pub(super) fn capabilities(lua: &Lua, state: &Mutex<State>, mode: Mode) -> mlua::Result<Table> {
+    #[cfg(target_os = "linux")]
+    let refresh = super::query::RefreshTarget::current(state);
     let (table, backend, color, workspace) = {
         let state = state.lock().expect("Lua session state");
+        #[cfg(target_os = "linux")]
+        if let (Some(foot), Some(refresh)) = (&state.terminal.foot, refresh) {
+            foot.refresh_when_ready(refresh);
+        }
         (
             state
                 .terminal

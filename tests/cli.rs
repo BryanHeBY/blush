@@ -621,6 +621,120 @@ end)
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn foot_launch_fixture() -> anyhow::Result<()> {
+        if let Some(config) = std::env::var_os("BLUSH_TEST_FOOT_CONFIG") {
+            let status = Command::new(env!("CARGO_BIN_EXE_blush"))
+                .args(["--noprofile", "--norc", "--disable-color", "--config"])
+                .arg(config)
+                .status()?;
+            assert!(status.success());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn omarchy_foot_detects_glyphs_with_generic_term_and_redraws() -> anyhow::Result<()> {
+        use std::{env, os::unix::fs::PermissionsExt as _};
+
+        let temp = tempfile::tempdir()?;
+        let home = temp.path();
+        let bin = home.join("bin");
+        let repository = home.join("dev/blush");
+        fs::create_dir(&bin)?;
+        fs::create_dir_all(&repository)?;
+        fs::create_dir(home.join("foot"))?;
+        fs::write(
+            home.join("foot/foot.ini"),
+            "[main]\ninclude=~/theme.ini\nterm=xterm-256color\nfont=JetBrainsMono Nerd Font:size=9\nfont-bold=Test Bold:size=9\n",
+        )?;
+        fs::write(home.join("theme.ini"), "[main]\nfont=Older Theme Font\n")?;
+        let matcher = bin.join("fc-match");
+        fs::write(
+            &matcher,
+            r#"#!/bin/sh
+while [ ! -f "$HOME/font-probe-ready" ]; do sleep 0.02; done
+for pattern do :; done
+case "$pattern" in
+    'JetBrainsMono Nerd Font:size=9') printf 'e0a0 f015 f07b' ;;
+    'Test Bold:size=9') printf 'f015' ;;
+    *) exit 1 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&matcher, fs::Permissions::from_mode(0o755))?;
+        // Keep a real process named foot in the PTY's ancestry. It runs the
+        // fixture above so the test needs neither Wayland nor a GUI terminal.
+        let foot = bin.join("foot");
+        fs::copy(env::current_exe()?, &foot)?;
+        assert!(
+            Command::new("git")
+                .args(["init", "--quiet", "--initial-branch=dev"])
+                .current_dir(&repository)
+                .status()?
+                .success()
+        );
+        let config = home.join("blush.lua");
+        fs::write(
+            &config,
+            r#"
+local b = require("blush")
+local p = require("blush.prompt")
+assert(b.terminal.capabilities().name == "foot")
+b.ui.prompt.set_provider(p.classic())
+"#,
+        )?;
+        let inherited = env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+        let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(&inherited)))?;
+        let mut command = Command::new(foot);
+        command
+            .args(["--exact", "terminal::foot_launch_fixture", "--nocapture"])
+            .current_dir(repository)
+            .env("BLUSH_TEST_FOOT_CONFIG", config)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .env("XDG_RUNTIME_DIR", home)
+            .env("HISTFILE", "")
+            .env("TERM", "xterm-256color")
+            .env("LC_ALL", "C.UTF-8")
+            .env("PATH", path);
+        for key in [
+            "TERM_PROGRAM",
+            "KITTY_WINDOW_ID",
+            "GHOSTTY_RESOURCES_DIR",
+            "TMUX",
+            "STY",
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "SSH_TTY",
+            "PS1",
+            "PROMPT_COMMAND",
+            "BASH_ENV",
+            "INPUTRC",
+        ] {
+            command.env_remove(key);
+        }
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "~/dev/blush git:dev")?;
+        fs::write(home.join("font-probe-ready"), "")?;
+        expect_frame(&mut session, "~/dev/blush \u{e0a0}dev")?;
+        session.send_line(concat!(
+            "blua -e 'local b=require(\"blush\"); local s=require(\"blush.symbols\"); ",
+            "assert(b.terminal.capabilities().glyphs.nerd_font.source==\"fontconfig\"); ",
+            "assert(s.icon(\"folder\") and not s.icon(\"folder\", \"auto\", true)); ",
+            "assert(s.get(\"drive.network\")==\"net\"); ",
+            "assert(s.icon(\"drive.network\", \"nerd\", true)); ",
+            "print(\"coverage-\" .. \"verified\")'",
+        ))?;
+        expect_frame(&mut session, "coverage-verified")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
     #[test]
     fn restart_applies_the_theme_without_repeating_the_shell_prompt_hook() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;

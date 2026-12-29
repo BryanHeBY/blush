@@ -300,6 +300,22 @@ fn prompt_callback(
         context.input,
         context.reasons,
     )?;
+    if let Some(live) = live {
+        let (use_default_prompt, round_clock) = {
+            let state = live.state.lock().expect("Lua session state");
+            (state.use_default_prompt, state.round_clock.clone())
+        };
+        arguments.set("round_time", round_clock.as_deref())?;
+        arguments.set(
+            "uses_builtin_prompt",
+            use_default_prompt
+                && !context.session.at_windows_virtual_root
+                && live
+                    .extensions
+                    .round_snapshot()
+                    .is_some_and(|round| round.has_default_primary_prompt),
+        )?;
+    }
     let default = lua.create_table()?;
     default.set("left", context.default.left)?;
     default.set("right", context.default.right)?;

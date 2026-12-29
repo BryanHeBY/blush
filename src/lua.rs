@@ -1,5 +1,6 @@
 //! Loads Lua scripts and attaches their Rust state and prompt provider to a Brush session.
 
+mod ansi;
 mod api;
 mod blua;
 #[cfg(target_os = "linux")]
@@ -91,7 +92,7 @@ type RoundWork = Arc<dyn Fn(&LiveSession) + Send + Sync>;
 
 impl LiveSession {
     fn prepare_round(&self) {
-        let clock = jiff::fmt::strtime::format("[%H:%M:%S]", &jiff::ZonedDateTime::now())
+        let clock = jiff::fmt::strtime::format("%H:%M:%S", &jiff::ZonedDateTime::now())
             .ok()
             .map(Arc::from);
         #[cfg(target_os = "linux")]

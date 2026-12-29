@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use mlua::{Function, Table, Value};
+use mlua::{Either, Function, Table, Value};
 use nu_ansi_term::{Color, Style};
 
 use super::{
@@ -74,6 +74,7 @@ pub(super) struct Predicate {
 
 pub(super) enum Outcome {
     Show(String),
+    Fragments(Vec<(String, StylePatch)>),
     Hidden(&'static str),
     Pending,
     Failed(String),
@@ -364,11 +365,10 @@ impl Module {
                     None
                 };
                 if let Some(render) = render {
-                    match render.call::<Option<String>>((ctx.lua.clone(), stdout)) {
-                        Ok(Some(text)) => Outcome::Show(literal(&text)),
-                        Ok(None) => Outcome::Hidden("module returned nil"),
-                        Err(error) => Outcome::Failed(error.to_string()),
-                    }
+                    render
+                        .call((ctx.lua.clone(), stdout))
+                        .and_then(custom_content)
+                        .unwrap_or_else(|error| Outcome::Failed(error.to_string()))
                 } else {
                     Outcome::Show(stdout.unwrap_or_default())
                 }
@@ -384,6 +384,12 @@ impl Module {
                     return Outcome::Show(format!("{icon} {text}"));
                 }
                 Outcome::Show(text)
+            }
+            Outcome::Fragments(mut fragments) => {
+                if let Some(symbol) = &self.symbol {
+                    fragments.insert(0, (symbol.clone(), StylePatch::default()));
+                }
+                Outcome::Fragments(fragments)
             }
             other => other,
         }
@@ -460,6 +466,32 @@ impl Module {
             }
         }
         Outcome::Show(fields.join(" "))
+    }
+}
+
+fn custom_content(value: Either<Table, Option<String>>) -> mlua::Result<Outcome> {
+    match value {
+        Either::Right(None) => Ok(Outcome::Hidden("module returned nil")),
+        Either::Right(Some(text)) => Ok(Outcome::Show(literal(&text))),
+        Either::Left(fragments) => {
+            let mut styled = Vec::new();
+            for fragment in fragments.sequence_values::<Table>() {
+                let fragment = fragment?;
+                let text: String = fragment.get("text")?;
+                let mut style = StylePatch::default();
+                if let Some(fields) = fragment.get::<Option<Table>>("style")? {
+                    apply_style_fields(&mut style, fields, "prompt fragment")?;
+                }
+                if !text.is_empty() {
+                    styled.push((literal(&text), style));
+                }
+            }
+            if styled.is_empty() {
+                Ok(Outcome::Hidden("empty segment"))
+            } else {
+                Ok(Outcome::Fragments(styled))
+            }
+        }
     }
 }
 

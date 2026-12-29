@@ -128,7 +128,7 @@ end)
 
 The prompt callback runs at input start and in response to a host-requested refresh. `ctx.default.left` is the original primary prompt before terminal integration, and `ctx.default.right` is the default right prompt. `ctx.default.continuation` is available once the shell has expanded PS2. The callback also receives `cwd`, `last_exit_status`, `last_command_duration_ms`, `jobs`, `session_id`, and `at_windows_virtual_root`. On Reedline, `text`, `cursor`, `selection`, and `preview` describe the current editor frame when available. A string replaces the left prompt. A table can independently replace `left`, `right`, `continuation`, and the compact `transient` prompt used when a submission is accepted.
 
-`ctx.terminal` is a snapshot of the fields returned by `b.terminal.capabilities()`. Use `ctx.terminal.color` to respect the color setting and `ctx.terminal.columns` to fit content to the terminal.
+`ctx.terminal` is a snapshot of the fields returned by `b.terminal.capabilities()`. Use `ctx.terminal.color` to respect the color setting and `ctx.terminal.columns` to fit content to the terminal. `ctx.round_time` is the local time at the start of the input round in `HH:MM:SS` format. `ctx.uses_builtin_prompt` indicates that Blush would otherwise show its classic prompt for this frame. The Lua examples check it before replacing the shell prompt, so a custom `PS1` keeps precedence.
 
 `b.shell.original_prompt()` returns the same original text as `ctx.default.left`. The shell expands PS1 after `PROMPT_COMMAND` at the start of the Bash read. Prompt refreshes and editor restarts within that read reuse the result. Right prompt rendering depends on the backend.
 
@@ -183,8 +183,8 @@ b.ui.prompt.set_provider(p.compose(options))
 - `p.git { branch = true, status = true }` shows the branch or short detached commit, followed by nonzero staged `+`, modified `~`, untracked `?`, conflicted `!`, ahead and behind counts. `p.status { show_success = true }` also shows successful commands. Duration measures the time until the last interactive command returned control to the shell. `p.jobs()` counts running or stopped shell jobs at the start of the round.
 - `p.python()`, `p.node()`, `p.rust()`, `p.go()`, and `p.nix()` detect project markers or environment variables. `p.ssh()`, `p.time { format = "%H:%M:%S", interval_ms = 1000 }`, `p.text { text = "…" }`, and `p.line_break()` add connection, time, literal text, and multiline layout.
 - Set `when` on any module or profile. It accepts a boolean, a synchronous Lua predicate, or a table of `files`, `folders`, `extensions`, and `env` lists. Any matching entry satisfies the table. An optional `test = function(ctx) ... end` must also return true. The first matching entry in `profiles = { { when = ..., left = ..., right = ... } }` supplies that profile's layout. The top-level layout is the fallback.
-- `p.custom { argv = { "tool", "--version" }, ttl_ms = 30000, timeout_ms = 1500, render = function(ctx, stdout) return "tool " .. stdout end }` runs `argv` in the background. Omit `render` to display its output directly, or omit `argv` for a Lua-only module. Return `nil` to hide the module. Keep Lua callbacks short.
-- Use `preset = "plain"` for a plain base style, `palette` for per-module styles, or `style` for one segment. Lower `priority` values are hidden first when the terminal is narrow. `p.explain(options, ctx)` reports each evaluated module's state and any available reason, including a width-based omission. The returned table also includes the rendered prompt fields.
+- `p.custom { argv = { "tool", "--version" }, ttl_ms = 30000, timeout_ms = 1500, render = function(ctx, stdout) return "tool " .. stdout end }` runs `argv` in the background. Omit `render` to display its output directly, or omit `argv` for a Lua-only module. A renderer can return a string, a list of `{ text = "…", style = { fg = "cyan" } }` fragments, or `nil` to hide the module. Blush measures and hides the fragments as one segment. Keep Lua callbacks short.
+- Use `preset = "plain"` for a plain base style, `palette` for per-module styles, or `style` for one segment. Set `separator_style` to style the gaps between segments. Lower `priority` values are hidden first when the terminal is narrow. `p.explain(options, ctx)` reports each evaluated module's state and any available reason, including a width-based omission. The returned table also includes the rendered prompt fields.
 - Set `icon = true` on directory, Git, character, time, duration, SSH, or jobs modules to use the shared symbol catalog. Use `symbols` at the top level of `p.compose` to choose the symbol mode for those modules. Without `icon = true`, `p.git()` uses its usual `git:` label.
 
 #### Structured prompt data
@@ -205,7 +205,7 @@ local node = p.custom {
     render = function(ctx)
         local info = p.runtime_info(ctx, "node")
         if info and info.version then
-            return "Node " .. info.version
+            return { { text = "Node " }, { text = info.version, style = { fg = "green" } } }
         end
     end,
 }
@@ -243,6 +243,18 @@ The available symbol modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. 
 Use `b.terminal.set_glyph_support { nerd_font = false, emoji = true }` to declare the terminal profile's coverage. The call replaces both declarations. Pass `{}` to restore detection for both fields. Changes take effect at the next input round. A Nerd Font declaration affects automatic symbol selection, while Emoji remain an explicit symbol choice.
 
 For configurations migrating from the previous interface, replace `ctx.width`, `ctx.color`, and `ctx.workspace` with `ctx.terminal.columns`, `ctx.terminal.color`, and `ctx.terminal.workspace`. Replace `symbols.capabilities(mode)` with `b.terminal.capabilities(mode)` and read the selected mode from the returned `symbols.mode` field.
+
+### ANSI strings
+
+`require("blush.ansi")` builds strings without writing to the terminal. `ansi.paint(text, style)` applies foreground (`fg`), background (`bg`), and attributes such as `bold`, `italic`, and `underline`, then resets the style. Colors accept palette names, indices from 0 to 255, `#RRGGBB`, or an `{ r, g, b }` table with named fields. `ansi.clear_to_eol` clears from the cursor to the right margin.
+
+```lua
+local ansi = require("blush.ansi")
+local title = ansi.paint("Blush", { fg = "bright_magenta", bg = "#363a50", bold = true })
+local fill_to_margin = ansi.paint(ansi.clear_to_eol, { bg = "#363a50" })
+```
+
+In a prompt callback, check `ctx.terminal.color` before adding ANSI styling.
 
 ### Highlighting
 

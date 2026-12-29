@@ -266,6 +266,7 @@ struct Spec {
     base: LayoutSpec,
     profiles: Vec<(Predicate, LayoutSpec)>,
     separator: String,
+    separator_style: StylePatch,
     accent: bool,
     paint_prompt_background: bool,
     palette: HashMap<String, StylePatch>,
@@ -294,6 +295,7 @@ impl Spec {
             },
             profiles: Vec::new(),
             separator: " ".into(),
+            separator_style: StylePatch::default(),
             accent: true,
             paint_prompt_background: true,
             palette: HashMap::new(),
@@ -331,12 +333,17 @@ impl Spec {
                 ));
             }
         }
+        let mut separator_style = StylePatch::default();
+        if let Some(fields) = table.get::<Option<Table>>("separator_style")? {
+            apply_style_fields(&mut separator_style, fields, "separator_style")?;
+        }
         Ok(Self {
             base: LayoutSpec::parse(lua, &table)?,
             profiles,
             separator: table
                 .get::<Option<String>>("separator")?
                 .unwrap_or_else(|| " ".into()),
+            separator_style,
             accent,
             paint_prompt_background: false,
             palette,
@@ -369,8 +376,13 @@ impl Spec {
         });
         let header_style = nu_ansi_term::Style::new().on(ctx.prompt_header_background);
         let paint_header = self.paint_prompt_background && ctx.color;
-        let separator = if paint_header {
-            Cow::Owned(header_style.paint(&self.separator).to_string())
+        let separator_style = if paint_header {
+            header_style
+        } else {
+            self.separator_style.apply(nu_ansi_term::Style::new())
+        };
+        let separator = if ctx.color && separator_style != nu_ansi_term::Style::new() {
+            Cow::Owned(separator_style.paint(&self.separator).to_string())
         } else {
             Cow::Borrowed(self.separator.as_str())
         };
@@ -420,22 +432,39 @@ impl Spec {
     ) -> Vec<Segment> {
         let mut segments = Vec::new();
         for module in modules {
+            let module_style = || {
+                let mut style = module.base_style(self.accent, ctx.status);
+                if self.paint_prompt_background {
+                    style.background = Some(if module.name == "character" {
+                        ctx.input_background
+                    } else {
+                        ctx.prompt_header_background
+                    });
+                }
+                if let Some(palette) = self.palette.get(&module.name) {
+                    style = palette.apply(style);
+                }
+                module.style.apply(style)
+            };
             let (status, detail) = match module.evaluate(rt, ctx) {
                 Outcome::Show(text) => {
-                    let mut style = module.base_style(self.accent, ctx.status);
-                    if self.paint_prompt_background {
-                        style.background = Some(if module.name == "character" {
-                            ctx.input_background
-                        } else {
-                            ctx.prompt_header_background
-                        });
-                    }
-                    if let Some(palette) = self.palette.get(&module.name) {
-                        style = palette.apply(style);
-                    }
                     let detail = if explain { text.clone() } else { String::new() };
-                    let mut segment =
-                        Segment::new(text, module.priority, module.style.apply(style));
+                    let mut segment = Segment::new(text, module.priority, module_style());
+                    segment.diagnostic_index = explain.then_some(diagnostics.len());
+                    segments.push(segment);
+                    ("shown", detail)
+                }
+                Outcome::Fragments(fragments) => {
+                    let detail = if explain {
+                        fragments.iter().map(|(text, _)| text.as_str()).collect()
+                    } else {
+                        String::new()
+                    };
+                    let style = module_style();
+                    let parts = fragments
+                        .into_iter()
+                        .map(|(text, patch)| (text, patch.apply(style)));
+                    let mut segment = Segment::group(parts, module.priority);
                     segment.diagnostic_index = explain.then_some(diagnostics.len());
                     segments.push(segment);
                     ("shown", detail)

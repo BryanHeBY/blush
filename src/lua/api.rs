@@ -25,6 +25,7 @@ pub(super) fn install(
     super::terminal::install(lua, &terminal, state)?;
 
     super::presentation::install(lua, &ui, state)?;
+    super::ansi::install(lua)?;
     super::symbols::install(lua, state)?;
     super::prompt::install(lua, state)?;
     shell.set(

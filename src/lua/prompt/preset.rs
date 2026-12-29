@@ -53,7 +53,7 @@ impl DefaultPrompt {
         left.push(directory(rt, &ctx, username.is_none()));
         left.extend(git_segment(rt, &ctx));
         if !compact && let Some(clock) = &ctx.round_clock {
-            left.push(Segment::new(clock.to_string(), 0, Style::new()));
+            left.push(Segment::new(format!("[{clock}]"), 0, Style::new()));
         }
         left.push(Segment::new("\n".into(), PINNED, Style::new()));
         left.push(Segment::new(

@@ -124,7 +124,7 @@ mod terminal {
     }
 
     #[test]
-    fn interactive_reedline_starts_with_the_blush_prompt_until_ps1_is_assigned()
+    fn interactive_reedline_starts_with_the_classic_prompt_until_ps1_is_assigned()
     -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let mut command = stock_prompt_command(temp.path(), None)?;
@@ -134,10 +134,8 @@ mod terminal {
             .env_remove("TERM_PROGRAM");
         let mut session = Session::spawn(command)?;
         session.set_expect_timeout(Some(Duration::from_secs(5)));
-        expect_frame(&mut session, "# ")?;
-        expect_frame(&mut session, " in ~/prompt-fixture")?;
-        session.expect(expectrl::Regex(r"\[\d{2}:\d{2}:\d{2}\]"))?;
-        expect_frame(&mut session, "$ ")?;
+        expect_frame(&mut session, "~/prompt-fixture")?;
+        expect_frame(&mut session, "> ")?;
         session.send_line(r"PS1='native:\W> '")?;
         expect_frame(&mut session, "native:prompt-fixture> ")?;
         session.send_line("exit")?;
@@ -310,12 +308,21 @@ end)
     #[test]
     fn default_prompt_marks_the_ssh_hostname_in_light_blue() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
+        let config = temp.path().join("prompt.lua");
+        fs::write(
+            &config,
+            r#"
+local p = require("blush.prompt")
+require("blush").ui.prompt.set_provider(p.default { symbols = "ascii" })
+"#,
+        )?;
         let startup = temp.path().join("ssh.rc");
         fs::write(&startup, "HOSTNAME=buildbox\n")?;
         for (remote, color) in [(false, 32), (true, 94)] {
             let mut command = stock_prompt_command(temp.path(), Some(&startup))?;
             command
-                .arg("--no-config")
+                .arg("--config")
+                .arg(&config)
                 .env("LC_ALL", "C")
                 .env_remove("TERM_PROGRAM")
                 .env_remove("SSH_TTY")

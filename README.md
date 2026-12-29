@@ -140,12 +140,12 @@ end)
 
 `blush-prompt` ships with Blush and loads as `require("blush.prompt")`. Rust detects projects, runs and caches probes, applies styles, and lays out the segments. Put the composition and any custom callbacks in your `blush.lua`.
 
-Blush enables the two-line prompt automatically in interactive Reedline sessions that use the shell-initialized `PS1`. This includes Workspace and sessions started with `--no-config`. An explicit Lua prompt provider takes priority. To review or change the symbol mode, see [the example config](examples/blush.lua). Calling `b.ui.prompt.set_provider(nil)` clears the Lua override and resumes automatic selection. A provider that returns `nil` uses the shell's prompt for that render.
+Blush enables the classic two-line prompt automatically in interactive Reedline sessions that use the shell-initialized `PS1`. This includes Workspace and sessions started with `--no-config`. An explicit Lua prompt provider takes priority. To review or change the symbol mode, see [the example config](examples/blush.lua). Calling `b.ui.prompt.set_provider(nil)` clears the Lua override and resumes automatic selection. A provider that returns `nil` uses the shell's prompt for that render.
 
 Pass either preset to `b.ui.prompt.set_provider`.
 
 - `p.default()` uses a `# user @ host in path on git:branch` header with the time the input round opened, and a rose-colored `$` on the input line. A red `x` marks uncommitted Git changes. Local hosts are green and SSH hosts are light blue. The right side shows jobs, long command durations, and failure codes. On tighter terminals, the path and SSH host take priority over the clock and local identity. The full header stays in normal terminal scrollback. Workspace uses a compact marker on submitted command cards.
-- `p.classic()` selects the previous preset with the directory icon, compact Git counts, and an input marker chosen by the symbol mode. Accepted submissions use the classic compact marker in both modes.
+- `p.classic()` selects the automatic preset with the directory icon, compact Git counts, and an input marker chosen by the symbol mode. Accepted submissions use the classic compact marker in both modes.
 
 Both presets accept a `symbols` option. Use `p.default { symbols = "nerd", character = "›", transient = true }` to force Nerd Font symbols, use a chevron, and compact submitted prompts in a normal terminal. The Git branch is visible in every symbol mode.
 

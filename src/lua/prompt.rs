@@ -611,7 +611,7 @@ pub(super) fn install(lua: &Lua, state: &Arc<Mutex<State>>) -> mlua::Result<()> 
         )?;
     }
     if use_default_prompt {
-        let provider = default_provider(lua, runtime.clone(), None, workspace)?;
+        let provider = classic_provider(lua, runtime.clone(), None)?;
         state.lock().unwrap().providers.default_prompt = Some(presentation::prompt_provider(
             lua,
             provider,

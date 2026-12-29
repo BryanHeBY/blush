@@ -8,7 +8,9 @@ use std::{
 use mlua::{Function, Table, Value};
 use nu_ansi_term::{Color, Style};
 
-use super::{Context, Runtime, git, layout::literal, project::Directory};
+use super::{
+    Context, Runtime, git, layout::literal, project::Directory, runtime_info::RuntimeKind,
+};
 use crate::lua::theme::apply_style_fields;
 use brush_interactive::theme::StylePatch;
 
@@ -58,15 +60,6 @@ enum Kind {
         ttl: Duration,
         timeout: Duration,
     },
-}
-
-#[derive(Clone, Copy)]
-enum RuntimeKind {
-    Python,
-    Node,
-    Rust,
-    Go,
-    Nix,
 }
 
 #[derive(Clone, Default)]
@@ -192,11 +185,7 @@ impl Module {
                         .clamp(1000, 3_600_000),
                 ),
             },
-            "python" => Kind::Runtime(RuntimeKind::Python),
-            "node" => Kind::Runtime(RuntimeKind::Node),
-            "rust" => Kind::Runtime(RuntimeKind::Rust),
-            "go" => Kind::Runtime(RuntimeKind::Go),
-            "nix" => Kind::Runtime(RuntimeKind::Nix),
+            "python" | "node" | "rust" | "go" | "nix" => Kind::Runtime(RuntimeKind::parse(name)?),
             "ssh" => Kind::Ssh,
             "jobs" => Kind::Jobs,
             "line_break" => Kind::Text("\n".into()),
@@ -341,8 +330,9 @@ impl Module {
             }
             Kind::Runtime(kind) => kind.evaluate(rt, ctx),
             Kind::Ssh => {
-                if ctx.is_ssh() {
-                    let text = match ctx.hostname() {
+                let connection = ctx.connection();
+                if connection.is_ssh() {
+                    let text = match connection.hostname() {
                         Some(host)
                             if self.icon && self.symbol.is_none() && !ctx.symbols.uses_icons() =>
                         {
@@ -470,92 +460,6 @@ impl Module {
             }
         }
         Outcome::Show(fields.join(" "))
-    }
-}
-
-impl RuntimeKind {
-    fn evaluate(self, rt: &Runtime, ctx: &Context<'_>) -> Outcome {
-        if matches!(self, Self::Python)
-            && let Some(venv) = ctx
-                .env("VIRTUAL_ENV")
-                .or_else(|| ctx.env("CONDA_DEFAULT_ENV"))
-            && !venv.is_empty()
-        {
-            return Outcome::Show(format!(
-                "py:{}",
-                literal(
-                    Path::new(venv)
-                        .file_name()
-                        .and_then(|part| part.to_str())
-                        .unwrap_or(venv)
-                )
-            ));
-        }
-        if matches!(self, Self::Nix)
-            && ctx
-                .env("IN_NIX_SHELL")
-                .is_some_and(|value| !value.is_empty())
-        {
-            return Outcome::Show("nix".into());
-        }
-        let (files, extensions, argv, label, word) = match self {
-            Self::Python => (
-                &["pyproject.toml", "setup.py", "requirements.txt"][..],
-                &["py"][..],
-                &["python", "--version"][..],
-                "py",
-                1,
-            ),
-            Self::Node => (
-                &["package.json", "package-lock.json", ".nvmrc"][..],
-                &["js", "ts"][..],
-                &["node", "--version"][..],
-                "node",
-                0,
-            ),
-            Self::Rust => (
-                &["Cargo.toml", "rust-toolchain.toml"][..],
-                &["rs"][..],
-                &["rustc", "--version"][..],
-                "rust",
-                1,
-            ),
-            Self::Go => (
-                &["go.mod", "go.work"][..],
-                &["go"][..],
-                &["go", "version"][..],
-                "go",
-                2,
-            ),
-            Self::Nix => (
-                &["flake.nix", "shell.nix", "default.nix"][..],
-                &["nix"][..],
-                &[][..],
-                "nix",
-                0,
-            ),
-        };
-        let Some(dir) = rt.directory(ctx) else {
-            return Outcome::Pending;
-        };
-        if !files.iter().any(|name| dir.files.contains(*name))
-            && !extensions.iter().any(|name| dir.extensions.contains(*name))
-        {
-            return Outcome::Hidden("project files did not match");
-        }
-        if argv.is_empty() {
-            return Outcome::Show(label.into());
-        }
-        let argv: Vec<_> = argv.iter().map(|arg| (*arg).to_owned()).collect();
-        match rt.command(ctx, &argv, Duration::from_secs(30), Duration::from_secs(2)) {
-            Outcome::Show(version) => Outcome::Show(
-                version
-                    .split_whitespace()
-                    .nth(word)
-                    .map_or_else(|| label.into(), |version| format!("{label}:{version}")),
-            ),
-            outcome => outcome,
-        }
     }
 }
 

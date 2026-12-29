@@ -186,7 +186,30 @@ b.ui.prompt.set_provider(p.compose(options))
 - `p.custom { argv = { "tool", "--version" }, ttl_ms = 30000, timeout_ms = 1500, render = function(ctx, stdout) return "tool " .. stdout end }` runs `argv` in the background. Omit `render` to display its output directly, or omit `argv` for a Lua-only module. Return `nil` to hide the module. Keep Lua callbacks short.
 - Use `preset = "plain"` for a plain base style, `palette` for per-module styles, or `style` for one segment. Lower `priority` values are hidden first when the terminal is narrow. `p.explain(options, ctx)` reports each evaluated module's state and any available reason, including a width-based omission. The returned table also includes the rendered prompt fields.
 - Set `icon = true` on directory, Git, character, time, duration, SSH, or jobs modules to use the shared symbol catalog. Use `symbols` at the top level of `p.compose` to choose the symbol mode for those modules. Without `icon = true`, `p.git()` uses its usual `git:` label.
-- Use `p.location()` in a Lua prompt callback to read `path`, `at_home`, and, once the background probes have results, `username` at home plus `volume`, `filesystem`, and `mount_point` when available. The volume kinds are `local`, `external`, `network`, and `unknown`. The mount fields are available on Linux.
+
+#### Structured prompt data
+
+Use these values to choose which segments to display, order them, and assign styles in Lua.
+
+| Call | Returned fields |
+| --- | --- |
+| `p.connection()` | `transport` (`local` or `ssh`) and `hostname` from the round snapshot. SSH also provides `ssh.tty`, `ssh.client`, and `ssh.server` when available. Endpoints have `address` and `port`. If only `SSH_CLIENT` supplies endpoint data, the server address is absent. Returns `nil` before an input round. |
+| `p.location(opts)` | `path`, `short_path`, `home`, `at_home`, and `username` when at home. Pass `{ account = true }` to request the account name from any directory. `max_parts` controls `short_path`. Linux mount results add `volume`, `volume_type`, `filesystem`, and `mount_point`. The specific type distinguishes `usb`, `nfs`, `smb`, and `sshfs`. |
+| `p.project(ctx)` | `path`, `readable`, `truncated`, and three sets keyed by name, `files`, `folders`, and `extensions`. The scan covers the current directory and up to 4,096 entries. Returns `nil` while the scan is pending. |
+| `p.runtime_info(ctx, kind)` | Data for `python`, `node`, `rust`, `go`, or `nix`. The second return is `detected`, `pending`, or `not_detected`. Once detected, the table gives `kind`, `source`, and matching `files` and `extensions` for a project, or `environment` with `variable`, `value`, and `name`. `version_state` is `ready`, `pending`, `unavailable`, `unrecognized`, or `not_applicable`. `version` and `version_error` appear when available. |
+| `p.git_status(ctx)` | `branch` and counts for `staged`, `modified`, `untracked`, `conflicts`, `ahead`, and `behind`. Returns `nil` while the result is pending or when Git status is unavailable. |
+
+```lua
+local p = require("blush.prompt")
+local node = p.custom {
+    render = function(ctx)
+        local info = p.runtime_info(ctx, "node")
+        if info and info.version then
+            return "Node " .. info.version
+        end
+    end,
+}
+```
 
 Git and version commands run outside the input path with time and output limits. Git refreshes on new input rounds, showing a recent cached result for the same directory while a new probe runs. Completed probes request a Reedline redraw of the round that requested them. Reedline supports right prompts and reevaluates the layout on resize.
 

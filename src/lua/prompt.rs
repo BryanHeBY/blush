@@ -1,5 +1,6 @@
 //! Rust implementation of the independent blush.prompt Lua module.
 
+mod connection;
 mod git;
 mod layout;
 mod location;
@@ -7,6 +8,7 @@ mod modules;
 mod preset;
 mod probe;
 mod project;
+mod runtime_info;
 
 use std::{
     borrow::Cow,
@@ -89,17 +91,8 @@ impl Context<'_> {
         self.round.as_deref().and_then(round_home)
     }
 
-    fn is_ssh(&self) -> bool {
-        ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"]
-            .iter()
-            .any(|name| self.env(name).is_some_and(|value| !value.is_empty()))
-    }
-
-    fn hostname(&self) -> Option<&str> {
-        ["HOSTNAME", "COMPUTERNAME"]
-            .iter()
-            .filter_map(|name| self.env(name))
-            .find(|host| !host.trim().is_empty())
+    fn connection(&self) -> connection::Connection<'_> {
+        connection::Connection::new(self.round.as_deref())
     }
 
     fn glyph(&self, name: &'static str) -> &'static str {
@@ -583,8 +576,24 @@ pub(super) fn install(lua: &Lua, state: &Arc<Mutex<State>>) -> mlua::Result<()> 
     }
     let render = runtime.clone();
     module.set(
-        "location",
+        "connection",
         lua.create_function(move |lua, ()| {
+            let Some(round) = render
+                .state
+                .upgrade()
+                .and_then(|state| super::round_snapshot(&state))
+            else {
+                return Ok(None);
+            };
+            connection::Connection::new(Some(&round))
+                .to_lua(lua)
+                .map(Some)
+        })?,
+    )?;
+    let render = runtime.clone();
+    module.set(
+        "location",
+        lua.create_function(move |lua, options: Option<Table>| {
             let Some(state) = render.state.upgrade() else {
                 return Ok(None);
             };
@@ -592,18 +601,33 @@ pub(super) fn install(lua: &Lua, state: &Arc<Mutex<State>>) -> mlua::Result<()> 
                 return Ok(None);
             };
             let cwd = &round.session.working_dir;
-            let facts = render.locations.lookup(
-                cwd,
-                round_home(&round),
-                true,
-                RefreshTarget::current(&state),
-            );
+            let home = round_home(&round);
+            let refresh = RefreshTarget::current(&state);
+            let (account, max_parts) = match options {
+                Some(options) => (
+                    options.get::<Option<bool>>("account")?.unwrap_or(false),
+                    options.get::<Option<usize>>("max_parts")?.unwrap_or(3),
+                ),
+                None => (false, 3),
+            };
+            let facts = render.locations.lookup(cwd, home, true, refresh.clone());
             let table = lua.create_table()?;
             table.set("path", cwd.to_string_lossy().as_ref())?;
+            table.set("short_path", modules::directory(cwd, home, max_parts))?;
+            table.set("home", home)?;
             table.set("at_home", facts.at_home)?;
             table.set("username", facts.username())?;
+            if account {
+                if facts.at_home {
+                    table.set("account", facts.username())?;
+                } else {
+                    let account = render.locations.username(refresh);
+                    table.set("account", account.as_deref().and_then(Option::as_deref))?;
+                }
+            }
             if let Some(volume) = facts.volume.as_deref() {
                 table.set("volume", volume.kind.name())?;
+                table.set("volume_type", volume.kind.volume_type())?;
                 table.set("filesystem", volume.filesystem.as_deref())?;
                 table.set(
                     "mount_point",
@@ -613,6 +637,66 @@ pub(super) fn install(lua: &Lua, state: &Arc<Mutex<State>>) -> mlua::Result<()> 
                         .map(|path| path.to_string_lossy()),
                 )?;
             }
+            Ok(Some(table))
+        })?,
+    )?;
+    let render = runtime.clone();
+    module.set(
+        "project",
+        lua.create_function(move |lua, context: Table| {
+            let ctx = render.context(&context, symbols::Mode::Auto)?;
+            let Some(project) = render.directory(&ctx) else {
+                return Ok(None);
+            };
+            let table = lua.create_table()?;
+            table.set("path", ctx.cwd().to_string_lossy().as_ref())?;
+            table.set("readable", project.readable)?;
+            table.set("truncated", project.truncated)?;
+            for (key, items) in [
+                ("files", &project.files),
+                ("folders", &project.folders),
+                ("extensions", &project.extensions),
+            ] {
+                table.set(
+                    key,
+                    lua.create_table_from(items.iter().map(|item| (item.as_str(), true)))?,
+                )?;
+            }
+            Ok(Some(table))
+        })?,
+    )?;
+    let render = runtime.clone();
+    module.set(
+        "runtime_info",
+        lua.create_function(move |lua, (context, name): (Table, String)| {
+            let kind = runtime_info::RuntimeKind::parse(&name)?;
+            let ctx = render.context(&context, symbols::Mode::Auto)?;
+            let (info, state) = kind.info(lua, &render, &ctx)?;
+            if let Some(info) = &info {
+                info.set("kind", name)?;
+            }
+            Ok((info, state))
+        })?,
+    )?;
+    let render = runtime.clone();
+    module.set(
+        "git_status",
+        lua.create_function(move |lua, context: Table| {
+            let ctx = render.context(&context, symbols::Mode::Auto)?;
+            let Ok(result) = git::query(&render, &ctx) else {
+                return Ok(None);
+            };
+            let Ok(status) = git::status(&result) else {
+                return Ok(None);
+            };
+            let table = lua.create_table()?;
+            table.set("branch", layout::literal(status.branch))?;
+            table.set("staged", status.staged)?;
+            table.set("modified", status.modified)?;
+            table.set("untracked", status.untracked)?;
+            table.set("conflicts", status.conflicts)?;
+            table.set("ahead", status.ahead)?;
+            table.set("behind", status.behind)?;
             Ok(Some(table))
         })?,
     )?;

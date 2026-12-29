@@ -685,6 +685,25 @@ b.ui.prompt.set_provider(p.compose {
     right = {
         p.node(),
         p.custom {
+            render = function(ctx)
+                assert(ctx.terminal.backend == "reedline" and ctx.terminal.workspace)
+                assert(b.ui.input.capabilities().right_prompt)
+                assert(type(ctx.terminal.tty) == "boolean" and type(ctx.terminal.utf8) == "boolean")
+                local project = p.project(ctx)
+                if not project or not project.files["package.json"] then return end
+                assert(project.readable and not project.truncated and project.path == ctx.cwd)
+                local runtime, state = p.runtime_info(ctx, "node")
+                assert(state == "detected" and runtime.kind == "node" and runtime.source == "project")
+                assert(runtime.files[1] == "package.json")
+                local python = p.runtime_info(ctx, "python")
+                assert(python.source == "environment" and python.environment.variable == "VIRTUAL_ENV")
+                assert(python.environment.name == ".venv" and python.version_state == "not_applicable")
+                local nix = p.runtime_info(ctx, "nix")
+                assert(nix.environment.variable == "IN_NIX_SHELL" and nix.environment.value == "impure")
+                return "probe:" .. (runtime.version or runtime.version_state)
+            end,
+        },
+        p.custom {
             when = { files = { "prompt-marker" } },
             argv = { "/bin/sh", "-c", "printf 'READY'" },
             render = function(_, stdout) return "custom:" .. stdout end,
@@ -705,22 +724,40 @@ b.ui.prompt.set_provider(p.compose {
     );
     fs::write(project.join("package.json"), "{}")?;
     fs::write(project.join("prompt-marker"), "")?;
-    session.script("node", "printf 'v23.1.2\n'")?;
-    session.send(b"export PATH=\"$HOME:$PATH\"; cd \"$HOME/project\"\r")?;
+    session.script(
+        "node",
+        "printf 'call\n' >> \"$HOME/node-calls\"\nwhile [ ! -f \"$HOME/release-node\" ]; do sleep 0.01; done\nprintf 'v23.1.2\n'",
+    )?;
+    session.send(b"export PATH=\"$HOME:$PATH\" VIRTUAL_ENV=\"$HOME/.venv\" IN_NIX_SHELL=impure; cd \"$HOME/project\"\r")?;
+    session.until(
+        "structured runtime data is visible before the version probe completes",
+        |screen| active_prompt(screen).is_some_and(|line| line.contains("probe:pending")),
+    )?;
+    session.send(b"keep-draft")?;
+    session.until(
+        "the editor accepts input while the version probe is pending",
+        |screen| {
+            active_prompt(screen)
+                .is_some_and(|line| line.contains("keep-draft") && line.contains("probe:pending"))
+        },
+    )?;
+    fs::write(session.path().join("release-node"), "")?;
     session.until(
         "a real Git branch, runtime detection, and custom query",
         |screen| {
             active_prompt(screen).is_some_and(|line| {
                 line.contains("git:prompt-real ?2")
                     && line.contains("node:v23.1.2")
+                    && line.contains("probe:v23.1.2")
                     && line.contains("custom:READY")
+                    && line.contains("keep-draft")
             })
         },
     )?;
-    session.send(b"keep-draft")?;
-    session.until("the draft appears before resizing", |screen| {
-        active_prompt(screen).is_some_and(|line| line.contains("keep-draft"))
-    })?;
+    assert_eq!(
+        fs::read_to_string(session.path().join("node-calls"))?,
+        "call\n"
+    );
     session.resize(35)?;
     session.until(
         "a narrow layout preserves the draft and hides optional segments",

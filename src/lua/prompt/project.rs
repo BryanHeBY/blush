@@ -10,14 +10,17 @@ pub(super) struct Directory {
     pub files: HashSet<String>,
     pub folders: HashSet<String>,
     pub extensions: HashSet<String>,
+    pub readable: bool,
+    pub truncated: bool,
 }
 
 pub(super) fn scan(path: &Path) -> Directory {
     let mut result = Directory::default();
-    let Ok(entries) = path.read_dir() else {
+    let Ok(mut entries) = path.read_dir() else {
         return result;
     };
-    for entry in entries.take(MAX_ENTRIES).flatten() {
+    result.readable = true;
+    for entry in entries.by_ref().take(MAX_ENTRIES).flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -32,5 +35,6 @@ pub(super) fn scan(path: &Path) -> Directory {
             result.files.insert(name);
         }
     }
+    result.truncated = entries.next().is_some();
     result
 }

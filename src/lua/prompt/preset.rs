@@ -94,11 +94,12 @@ impl DefaultPrompt {
 }
 
 fn identity(ctx: &Context<'_>, username: Option<&str>, compact: bool) -> Option<Segment> {
-    let remote = ctx.is_ssh();
+    let connection = ctx.connection();
+    let remote = connection.is_ssh();
     if compact && !remote {
         return None;
     }
-    let host = ctx.hostname().or(remote.then_some("ssh"));
+    let host = connection.hostname().or(remote.then_some("ssh"));
     let mut parts = Vec::new();
     if let Some(username) = username {
         parts.push((username.to_owned(), Color::Cyan.normal()));

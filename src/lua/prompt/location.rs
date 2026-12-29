@@ -43,6 +43,20 @@ impl VolumeKind {
         }
     }
 
+    pub(super) const fn volume_type(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Usb => "usb",
+            #[cfg(target_os = "linux")]
+            Self::Nfs => "nfs",
+            #[cfg(target_os = "linux")]
+            Self::Smb => "smb",
+            #[cfg(target_os = "linux")]
+            Self::Sshfs => "sshfs",
+            other => other.name(),
+        }
+    }
+
     const fn decoration(self) -> Option<(&'static str, &'static str)> {
         match self {
             #[cfg(target_os = "linux")]

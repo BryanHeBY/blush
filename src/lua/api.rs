@@ -22,6 +22,7 @@ pub(super) fn install(
     let terminal = lua.create_table()?;
     super::theme::install(lua, &ui, state)?;
     super::input::install(lua, &ui, state)?;
+    super::terminal::install(lua, &terminal, state)?;
 
     super::presentation::install(lua, &ui, state)?;
     super::symbols::install(lua, state)?;

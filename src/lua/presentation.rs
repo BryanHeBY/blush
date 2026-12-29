@@ -19,7 +19,7 @@ use brush_interactive::{
 use mlua::{Function, Lua, LuaSerdeExt as _, Table, Value};
 use serde::Deserialize;
 
-use super::{NativePrompt, State};
+use super::{LiveSession, NativePrompt, State, symbols::Mode, terminal};
 
 const TRIGGERS: &[(RefreshReason, &str)] = &[
     (RefreshReason::InputStarted, "input_started"),
@@ -210,12 +210,16 @@ fn array(table: &Table, name: &str) -> mlua::Result<Vec<Value>> {
 }
 
 fn active_round(lua: &Lua) -> Option<Arc<InputRoundSnapshot>> {
-    let live = lua.app_data_ref::<Weak<super::LiveSession>>()?.upgrade()?;
-    live.extensions.round_snapshot()
+    live_session(lua)?.extensions.round_snapshot()
+}
+
+fn live_session(lua: &Lua) -> Option<Arc<LiveSession>> {
+    lua.app_data_ref::<Weak<LiveSession>>()?.upgrade()
 }
 
 fn context_table(
     lua: &Lua,
+    live: Option<&LiveSession>,
     session: &SessionSnapshot,
     input: Option<&PresentationInput>,
     reasons: &[RefreshReason],
@@ -223,7 +227,13 @@ fn context_table(
     let table = lua.create_table()?;
     table.set("cwd", session.working_dir.to_string_lossy().as_ref())?;
     table.set("last_exit_status", session.last_exit_status)?;
-    if let Some(round) = active_round(lua) {
+    if let Some(live) = live {
+        table.set(
+            "terminal",
+            terminal::capabilities(lua, &live.state, Mode::Auto)?,
+        )?;
+    }
+    if let Some(round) = live.and_then(|live| live.extensions.round_snapshot()) {
         table.set(
             "last_command_duration_ms",
             round
@@ -282,10 +292,13 @@ fn prompt_callback(
     function: &Function,
     context: &PromptContext<'_>,
 ) -> mlua::Result<PromptOverride> {
-    let arguments = context_table(lua, context.session, context.input, context.reasons)?;
-    arguments.set(
-        "width",
-        terminal_size::terminal_size().map(|(width, _)| width.0),
+    let live = live_session(lua);
+    let arguments = context_table(
+        lua,
+        live.as_deref(),
+        context.session,
+        context.input,
+        context.reasons,
     )?;
     let default = lua.create_table()?;
     default.set("left", context.default.left)?;
@@ -331,7 +344,14 @@ fn highlight_callback(
     context: &HighlightContext<'_>,
     with_ast: bool,
 ) -> mlua::Result<HighlightOverride> {
-    let arguments = context_table(lua, context.session, Some(context.input), context.reasons)?;
+    let live = live_session(lua);
+    let arguments = context_table(
+        lua,
+        live.as_deref(),
+        context.session,
+        Some(context.input),
+        context.reasons,
+    )?;
     let default = lua.create_table()?;
     default.set("spans", span_list(lua, &context.analysis.draft.spans)?)?;
     arguments.set("default", default)?;

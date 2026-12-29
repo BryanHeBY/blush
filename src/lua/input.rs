@@ -17,6 +17,30 @@ pub(super) fn install(lua: &Lua, ui: &Table, state: &Arc<Mutex<State>>) -> mlua:
     let api = lua.create_table()?;
     let owner = Arc::clone(state);
     api.set(
+        "capabilities",
+        lua.create_function(move |lua, ()| {
+            let Some(live) = live_session(&owner) else {
+                return Ok(None);
+            };
+            let caps = live.input_capabilities;
+            lua.create_table_from([
+                ("right_prompt", caps.right_prompt),
+                ("live_display", caps.live_display),
+                ("editing", caps.editing),
+                ("raw_submission", caps.raw_submission),
+                ("restore_draft", caps.restore_draft),
+                ("highlight_styles", caps.highlight_styles),
+                ("completion", caps.completion),
+                ("host_keys", caps.host_keys),
+                ("host_key_sequences", caps.host_key_sequences),
+                ("restart_input", caps.restart_input),
+                ("input_presentation", caps.input_presentation),
+            ])
+            .map(Some)
+        })?,
+    )?;
+    let owner = Arc::clone(state);
+    api.set(
         "restart",
         lua.create_function(move |_, options: Option<Table>| {
             let draft = parse_restart(options)?;

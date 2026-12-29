@@ -157,13 +157,19 @@ mod tests {
             username: Some(Arc::new(Some("fixture-user".into()))),
             volume: None,
         };
-        let symbols = symbols::Capabilities::default();
+        let terminal = super::super::super::terminal::Capabilities::default();
         assert_eq!(
-            location.decorate("~".into(), symbols.select(symbols::Mode::Ascii)),
+            location.decorate(
+                "~".into(),
+                terminal.select(symbols::Mode::Ascii, Default::default())
+            ),
             "~"
         );
         assert_eq!(
-            location.decorate("~".into(), symbols.select(symbols::Mode::Nerd)),
+            location.decorate(
+                "~".into(),
+                terminal.select(symbols::Mode::Nerd, Default::default())
+            ),
             "\u{f015} fixture-user"
         );
     }
@@ -179,13 +185,19 @@ mod tests {
                 ..Volume::default()
             })),
         };
-        let symbols = symbols::Capabilities::default();
+        let terminal = super::super::super::terminal::Capabilities::default();
         assert_eq!(
-            location.decorate("~".into(), symbols.select(symbols::Mode::Ascii)),
+            location.decorate(
+                "~".into(),
+                terminal.select(symbols::Mode::Ascii, Default::default())
+            ),
             "[NFS] ~"
         );
         assert_eq!(
-            location.decorate("~".into(), symbols.select(symbols::Mode::Nerd)),
+            location.decorate(
+                "~".into(),
+                terminal.select(symbols::Mode::Nerd, Default::default())
+            ),
             "\u{f6ff} ~"
         );
     }

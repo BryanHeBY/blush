@@ -356,7 +356,7 @@ require("blush").ui.prompt.set_provider(p.default { symbols = "ascii" })
 local p = require("blush.prompt")
 local provider = p.default { symbols = "ascii" }
 require("blush").ui.prompt.set_provider(function(ctx)
-    ctx.width = tonumber(os.getenv("PROMPT_WIDTH"))
+    ctx.terminal.columns = tonumber(os.getenv("PROMPT_WIDTH"))
     return provider(ctx)
 end)
 "#,
@@ -404,12 +404,23 @@ end)
         fs::write(
             &config,
             r#"
+local b = require("blush")
 local symbols = require("blush.symbols")
 local p = require("blush.prompt")
 assert(symbols.get("file.document", "emoji") == "📄")
 assert(symbols.get("home", "ascii") == "~")
-assert(symbols.capabilities().mode == os.getenv("EXPECTED_SYMBOLS"))
-require("blush").ui.prompt.set_provider(p.classic())
+local terminal = b.terminal.capabilities()
+assert(terminal.symbols.mode == os.getenv("EXPECTED_SYMBOLS"))
+assert(terminal.glyphs.nerd_font.support == (terminal.layered and "unknown" or "likely"))
+assert(terminal.glyphs.emoji.support == "unknown")
+local render = p.classic()
+b.ui.prompt.set_provider(function(ctx)
+    local terminal = b.terminal.capabilities()
+    assert(ctx.terminal.backend == terminal.backend)
+    assert(ctx.terminal.symbols.mode == terminal.symbols.mode)
+    assert(ctx.terminal.glyphs.nerd_font.support == terminal.glyphs.nerd_font.support)
+    return render(ctx)
+end)
 "#,
         )?;
         for (term, mode, locale, branch) in [
@@ -462,6 +473,26 @@ require("blush").ui.prompt.set_provider(p.classic())
                 _ => format!("~/prompt-fixture {branch}"),
             };
             expect_frame(&mut session, &expected)?;
+            if mode == "nerd" {
+                session.send_line(concat!(
+                    "blua -e 'local t = require(\"blush\").terminal; ",
+                    "t.set_glyph_support { nerd_font = false, emoji = true }; ",
+                    "assert(t.capabilities().symbols.mode == \"nerd\"); ",
+                    "print(\"glyph-\" .. \"queued\")'",
+                ))?;
+                expect_frame(&mut session, "glyph-queued")?;
+                expect_frame(&mut session, "git:visible-branch")?;
+                session.send_line(concat!(
+                    "blua -e 'local t = require(\"blush\").terminal; ",
+                    "local c = t.capabilities(\"emoji\"); ",
+                    "assert(c.symbols.mode == \"emoji\"); ",
+                    "assert(c.glyphs.nerd_font.support == \"unsupported\"); ",
+                    "assert(c.glyphs.emoji.support == \"supported\"); ",
+                    "t.set_glyph_support {}; print(\"glyph-\" .. \"reset\")'",
+                ))?;
+                expect_frame(&mut session, "glyph-reset")?;
+                expect_frame(&mut session, &expected)?;
+            }
             session.send_line("exit")?;
             session.expect(expectrl::Eof)?;
         }
@@ -710,6 +741,7 @@ require("blush").ui.prompt.set_provider(p.classic())
 
             ui.highlight.set_provider(function(ctx)
                 if ctx.text ~= "ec" or not ctx.preview or ctx.preview.text ~= "echo saved" then return end
+                assert(ctx.terminal.backend == "reedline" and ctx.terminal.color)
                 local function name(tree)
                     return tree.children[1].children[1].children[1].children[1].name
                 end
@@ -746,6 +778,7 @@ require("blush").ui.prompt.set_provider(p.classic())
                 "PROMPT_COMMAND",
                 "BLUSH_TEST_PROMPTS=$((BLUSH_TEST_PROMPTS + 1))",
             )
+            .env_remove("NO_COLOR")
             .env_remove("BLUSH_TEST_PROMPTS")
             .env("PS1", "[native:$BLUSH_TEST_PROMPTS] ");
         let mut session = Session::spawn(command)?;

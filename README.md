@@ -106,6 +106,8 @@ Clearing or replacing the draft through `restart()` requires the revision from w
 
 `b.ui.input.bind(key, callback)` registers a fallback Alt or Control character key. Pass `nil` as the callback to remove it. Explicit Readline bindings and terminal controls keep precedence. The callback runs on the editing thread and can request a restart without waiting on its ticket.
 
+`b.ui.input.capabilities()` returns the attached backend's host feature flags, including `right_prompt`, `live_display`, `editing`, `raw_submission`, `restore_draft`, `highlight_styles`, `completion`, `host_keys`, `host_key_sequences`, `restart_input`, and `input_presentation`. It returns `nil` before the backend attaches.
+
 ~~~lua
 local b = require("blush")
 local theme, input = b.ui.theme, b.ui.input
@@ -120,11 +122,13 @@ end)
 
 ## Prompt and highlight providers
 
-`b.ui.prompt.set_provider(fn, options)` and `b.ui.highlight.set_provider(fn, options)` register synchronous callbacks for the next input round. Pass `nil` to unregister a provider. Returning `nil` from a callback keeps the default presentation. Both callbacks receive `ctx.reasons`, an array of entries with a `kind` field. `options.triggers` adds refresh reasons to the provider's defaults. Supported reasons are `input_started`, `input_changed`, `cursor_moved`, `preview_changed`, and `selection_changed`. If several changes are drawn together, the callback receives them in one context. Use `b.ui.input.update({}, true)` to open a round with newly registered callbacks and theme settings.
+`b.ui.prompt.set_provider(fn, options)` and `b.ui.highlight.set_provider(fn, options)` register synchronous callbacks for the next input round. Pass `nil` to unregister a provider. Returning `nil` from a callback keeps the default presentation. Both callbacks receive `ctx.terminal` and `ctx.reasons`, an array of entries with a `kind` field. `options.triggers` adds refresh reasons to the provider's defaults. Supported reasons are `input_started`, `input_changed`, `cursor_moved`, `preview_changed`, and `selection_changed`. If several changes are drawn together, the callback receives them in one context. Use `b.ui.input.update({}, true)` to open a round with newly registered callbacks and theme settings.
 
 ### Prompt
 
-The prompt callback runs at input start and in response to a host-requested refresh. `ctx.default.left` is the original primary prompt before terminal integration, and `ctx.default.right` is the default right prompt. `ctx.default.continuation` is available once the shell has expanded PS2. The callback also receives `cwd`, `last_exit_status`, `last_command_duration_ms`, `jobs`, `session_id`, and `at_windows_virtual_root`. `ctx.width` is the number of columns when a terminal is available. On Reedline, `text`, `cursor`, `selection`, and `preview` describe the current editor frame when available. A string replaces the left prompt. A table can independently replace `left`, `right`, `continuation`, and the compact `transient` prompt used when a submission is accepted.
+The prompt callback runs at input start and in response to a host-requested refresh. `ctx.default.left` is the original primary prompt before terminal integration, and `ctx.default.right` is the default right prompt. `ctx.default.continuation` is available once the shell has expanded PS2. The callback also receives `cwd`, `last_exit_status`, `last_command_duration_ms`, `jobs`, `session_id`, and `at_windows_virtual_root`. On Reedline, `text`, `cursor`, `selection`, and `preview` describe the current editor frame when available. A string replaces the left prompt. A table can independently replace `left`, `right`, `continuation`, and the compact `transient` prompt used when a submission is accepted.
+
+`ctx.terminal` is a snapshot of the fields returned by `b.terminal.capabilities()`. Use `ctx.terminal.color` to respect the color setting and `ctx.terminal.columns` to fit content to the terminal.
 
 `b.shell.original_prompt()` returns the same original text as `ctx.default.left`. The shell expands PS1 after `PROMPT_COMMAND` at the start of the Bash read. Prompt refreshes and editor restarts within that read reuse the result. Right prompt rendering depends on the backend.
 
@@ -186,18 +190,36 @@ b.ui.prompt.set_provider(p.compose(options))
 
 Git and version commands run outside the input path with time and output limits. Git refreshes on new input rounds, showing a recent cached result for the same directory while a new probe runs. Completed probes request a Reedline redraw of the round that requested them. Reedline supports right prompts and reevaluates the layout on resize.
 
-### Terminal symbols
+### Terminal capabilities and symbols
+
+`b.terminal.capabilities([symbol_mode])` returns the same shape as `ctx.terminal`. The optional mode selects which glyph policy to report for that call. `ctx.terminal` uses the session's automatic policy. Each call or prompt redraw receives a fresh Lua table with the current dimensions. Mutating the table affects the copy. For example, set `ctx.terminal.columns` before calling a composed renderer to constrain its layout.
+
+| Fields | Meaning |
+| --- | --- |
+| `columns`, `rows`, `tty` | Terminal dimensions when available and whether Blush is attached to a terminal. |
+| `backend`, `color`, `workspace` | Input backend, color setting, and whether the shell is in Workspace. |
+| `name`, `term`, `program`, `layered` | Effective terminal name, `TERM`, `TERM_PROGRAM`, and whether SSH or a multiplexer sits between Blush and the terminal. |
+| `locale`, `utf8` | Effective locale from the startup environment and whether it declares UTF-8. |
+| `symbols.mode`, `symbols.source` | Selected glyph policy and the reason it was selected. |
+| `glyphs.nerd_font`, `glyphs.emoji` | Each table provides `support` (`unknown`, `likely`, `supported`, or `unsupported`) and `source` (`unknown`, `terminal_default`, or `configured`). |
 
 `require("blush.symbols")` exposes the same catalog to Lua scripts, including `home`, `folder`, `folder.open`, `drive.external`, `drive.network`, `file`, `file.document`, `git.branch`, `git.ahead`, `git.behind`, `prompt`, `warning`, and `error`.
 
 ```lua
+local b = require("blush")
 local s = require("blush.symbols")
+local terminal = b.terminal.capabilities()
+local home = s.get("home")
 local folder = s.get("folder")
-local branch_icon = s.get("git.branch", "ascii") -- empty when the mode has no branch icon
-local terminal = s.capabilities()                -- mode, source, and terminal (if known)
+local branch_icon = s.get("git.branch", terminal.symbols.mode) -- empty in text modes
+local git_prefix = branch_icon ~= "" and branch_icon or "git:"
 ```
 
-The available modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. `auto` uses the documented Nerd Font fallback in direct WezTerm sessions, Unicode text when the locale indicates UTF-8, and ASCII otherwise. SSH and multiplexers use the locale or ASCII path. Detection is cached for the session and does not send terminal queries. A terminal's physical font coverage can differ from its defaults. Pass an explicit mode when needed. Emoji are opt-in.
+The available symbol modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. `auto` uses Nerd Font glyphs when coverage is declared or suggested by a direct WezTerm session, then falls back to Unicode if the locale declares UTF-8, or to ASCII. SSH and multiplexers suppress the WezTerm hint. Blush infers support from the environment and the user's settings. Actual font coverage and Emoji support can be unknown. Select `emoji` to opt into Emoji glyphs.
+
+Use `b.terminal.set_glyph_support { nerd_font = false, emoji = true }` to declare the terminal profile's coverage. The call replaces both declarations. Pass `{}` to restore detection for both fields. Changes take effect at the next input round. A Nerd Font declaration affects automatic symbol selection, while Emoji remain an explicit symbol choice.
+
+For configurations migrating from the previous interface, replace `ctx.width`, `ctx.color`, and `ctx.workspace` with `ctx.terminal.columns`, `ctx.terminal.color`, and `ctx.terminal.workspace`. Replace `symbols.capabilities(mode)` with `b.terminal.capabilities(mode)` and read the selected mode from the returned `symbols.mode` field.
 
 ### Highlighting
 

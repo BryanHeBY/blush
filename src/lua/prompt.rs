@@ -127,11 +127,17 @@ impl Runtime {
             let theme = state.active_theme.as_ref().unwrap_or(&state.theme);
             (
                 state.color,
-                state.symbols.select(symbols),
+                state
+                    .terminal
+                    .select(symbols, state.glyph_support_for_read()),
                 state.round_clock.clone(),
                 input_background(theme),
                 prompt_header_background(theme),
             )
+        };
+        let width = match lua.get::<Option<Table>>("terminal")? {
+            Some(terminal) => terminal.get("columns")?,
+            None => None,
         };
         Ok(Context {
             round,
@@ -145,7 +151,7 @@ impl Runtime {
                 .unwrap_or_default(),
             duration_ms: lua.get("last_command_duration_ms")?,
             jobs: lua.get::<Option<usize>>("jobs")?.unwrap_or_default(),
-            width: lua.get("width")?,
+            width,
             color,
             input_background,
             prompt_header_background,
@@ -724,7 +730,7 @@ local options = {
 }
 local provider = p.compose(options)
 assert(provider({ cwd = "/other" }).left == "fallback")
-local context = { cwd = "/project", last_exit_status = 1, width = 19 }
+local context = { cwd = "/project", last_exit_status = 1, terminal = { columns = 19 } }
 local rendered = provider(context)
 assert(rendered.left == "work /project !> " and rendered.right == "")
 assert(rendered.continuation == "more> " and rendered.transient == "cmd> ")

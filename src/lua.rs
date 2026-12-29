@@ -9,6 +9,7 @@ mod presentation;
 mod prompt;
 mod query;
 mod symbols;
+mod terminal;
 mod theme;
 
 use std::{
@@ -51,7 +52,9 @@ struct State {
     workspace: bool,
     round_clock: Option<Arc<str>>,
     color: bool,
-    symbols: symbols::Capabilities,
+    terminal: terminal::Capabilities,
+    glyph_support: terminal::GlyphOverrides,
+    active_glyph_support: Option<terminal::GlyphOverrides>,
     keys: Vec<brush_interactive::session::HostKeyBinding>,
     key_registration: Option<brush_interactive::session::ContributionId>,
     providers: presentation::Providers,
@@ -62,6 +65,10 @@ struct State {
 impl State {
     fn settings_for_read(&mut self) -> &mut Config {
         self.active_settings.as_mut().unwrap_or(&mut self.settings)
+    }
+
+    fn glyph_support_for_read(&self) -> terminal::GlyphOverrides {
+        self.active_glyph_support.unwrap_or(self.glyph_support)
     }
 }
 
@@ -98,6 +105,7 @@ impl LiveSession {
         state.round_clock = clock;
         state.active_settings = Some(state.settings.clone());
         state.active_theme = Some(state.theme.clone());
+        state.active_glyph_support = Some(state.glyph_support);
     }
 
     fn set_highlighting(&self, enabled: bool) -> mlua::Result<()> {
@@ -132,7 +140,7 @@ impl LuaRuntime {
         state.color = !args.disable_color
             && std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"))
             && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-        state.symbols = symbols::Capabilities::capture(crate::cli::has_terminal());
+        state.terminal = terminal::Capabilities::capture(crate::cli::has_terminal());
         Self {
             state: Arc::new(Mutex::new(state)),
             lua: None,

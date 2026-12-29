@@ -147,7 +147,7 @@ Blush enables the classic two-line prompt automatically in interactive Reedline 
 Pass either preset to `b.ui.prompt.set_provider`.
 
 - `p.default()` uses a `# user @ host in path on git:branch` header with the time the input round opened, and a rose-colored `$` on the input line. A red `x` marks uncommitted Git changes. Local hosts are green and SSH hosts are light blue. The right side shows jobs, long command durations, and failure codes. On tighter terminals, the path and SSH host take priority over the clock and local identity. The full header stays in normal terminal scrollback. Workspace uses a compact marker on submitted command cards.
-- `p.classic()` selects the automatic preset with the directory icon, compact Git counts, and an input marker chosen by the symbol mode. Accepted submissions use the classic compact marker in both modes.
+- `p.classic()` selects the automatic preset with the directory icon, a purple Git branch and compact status counts, and an input marker chosen by the symbol mode. The Git branch uses `` in Nerd Font mode and a `git:` prefix in text modes. Accepted submissions use the classic compact marker in both modes.
 
 Both presets accept a `symbols` option. Use `p.default { symbols = "nerd", character = "›", transient = true }` to force Nerd Font symbols, use a chevron, and compact submitted prompts in a normal terminal. The Git branch is visible in every symbol mode.
 

@@ -277,6 +277,7 @@ impl Spec {
     fn classic_layout(lua: &Lua, options: Table) -> mlua::Result<Self> {
         let with_icon = |name| Module::parse(name, &lua.create_table_from([("icon", true)])?);
         let plain = |name| Module::parse(name, &lua.create_table()?);
+        let git = lua.create_table_from([("icon", true), ("prefix_on_fallback", true)])?;
         let transient = lua.create_table_from([("icon", true), ("mark_failure", false)])?;
         transient.set("style", lua.create_table_from([("fg", "bright_black")])?)?;
         Ok(Self {
@@ -284,7 +285,7 @@ impl Spec {
                 left: vec![
                     with_icon("ssh")?,
                     with_icon("directory")?,
-                    with_icon("git")?,
+                    Module::parse("git", &git)?,
                     plain("line_break")?,
                     with_icon("character")?,
                 ],

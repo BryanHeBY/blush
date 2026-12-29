@@ -31,6 +31,7 @@ enum Kind {
     Git {
         branch: bool,
         status: bool,
+        prefix_on_fallback: bool,
     },
     Status {
         show_success: bool,
@@ -163,6 +164,9 @@ impl Module {
             "git" => Kind::Git {
                 branch: options.get::<Option<bool>>("branch")?.unwrap_or(true),
                 status: options.get::<Option<bool>>("status")?.unwrap_or(true),
+                prefix_on_fallback: options
+                    .get::<Option<bool>>("prefix_on_fallback")?
+                    .unwrap_or(false),
             },
             "status" => Kind::Status {
                 show_success: options
@@ -298,7 +302,11 @@ impl Module {
                 };
                 Outcome::Show(text)
             }
-            Kind::Git { branch, status } => self.git(rt, ctx, *branch, *status),
+            Kind::Git {
+                branch,
+                status,
+                prefix_on_fallback,
+            } => self.git(rt, ctx, *branch, *status, *prefix_on_fallback),
             Kind::Status { show_success } if *show_success || ctx.status != 0 => {
                 Outcome::Show(format!("exit {}", ctx.status))
             }
@@ -405,7 +413,14 @@ impl Module {
         Some(ctx.glyph(name))
     }
 
-    fn git(&self, rt: &Runtime, ctx: &Context<'_>, branch: bool, status: bool) -> Outcome {
+    fn git(
+        &self,
+        rt: &Runtime,
+        ctx: &Context<'_>,
+        branch: bool,
+        status: bool,
+        prefix_on_fallback: bool,
+    ) -> Outcome {
         let result = match git::query(rt, ctx) {
             Ok(result) => result,
             Err(unavailable) => return unavailable,
@@ -417,15 +432,13 @@ impl Module {
         let mut fields = Vec::new();
         if branch {
             let branch = literal(git.branch);
-            fields.push(if self.icon {
-                let icon = ctx.glyph("git.branch");
-                if icon.is_empty() {
-                    branch
-                } else {
-                    format!("{icon} {branch}")
-                }
-            } else {
+            let icon = ctx.glyph("git.branch");
+            fields.push(if !self.icon || (icon.is_empty() && prefix_on_fallback) {
                 format!("git:{branch}")
+            } else if icon.is_empty() {
+                branch
+            } else {
+                format!("{icon}{branch}")
             });
         }
         if status {

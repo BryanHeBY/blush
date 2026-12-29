@@ -412,9 +412,15 @@ assert(symbols.capabilities().mode == os.getenv("EXPECTED_SYMBOLS"))
 require("blush").ui.prompt.set_provider(p.classic())
 "#,
         )?;
-        for (term, mode, branch) in [
-            ("xterm-256color", "nerd", " visible-branch"),
-            ("tmux-256color", "unicode", "visible-branch"),
+        for (term, mode, locale, branch) in [
+            ("xterm-256color", "nerd", "en_US.UTF-8", "visible-branch"),
+            (
+                "tmux-256color",
+                "unicode",
+                "en_US.UTF-8",
+                "git:visible-branch",
+            ),
+            ("tmux-256color", "ascii", "C", "git:visible-branch"),
         ] {
             let mut command = stock_prompt_command(temp.path(), None)?;
             let repository = command.get_current_dir().unwrap();
@@ -430,11 +436,13 @@ require("blush").ui.prompt.set_provider(p.classic())
             command
                 .arg("--config")
                 .arg(&config)
-                .arg("--disable-color")
                 .env("TERM", term)
                 .env("TERM_PROGRAM", "WezTerm")
-                .env("LANG", "en_US.UTF-8")
+                .env("LANG", locale)
                 .env("EXPECTED_SYMBOLS", mode);
+            if mode != "ascii" {
+                command.arg("--disable-color");
+            }
             for name in [
                 "TMUX",
                 "STY",
@@ -448,10 +456,10 @@ require("blush").ui.prompt.set_provider(p.classic())
             }
             let mut session = Session::spawn(command)?;
             session.set_expect_timeout(Some(Duration::from_secs(5)));
-            let expected = if mode == "nerd" {
-                format!("\u{f07b} ~/prompt-fixture {branch}")
-            } else {
-                format!("~/prompt-fixture {branch}")
+            let expected = match mode {
+                "nerd" => format!("\u{f07b} ~/prompt-fixture {branch}"),
+                "ascii" => format!(";35m{branch}"),
+                _ => format!("~/prompt-fixture {branch}"),
             };
             expect_frame(&mut session, &expected)?;
             session.send_line("exit")?;

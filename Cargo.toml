@@ -8,9 +8,9 @@ description = "A Lua-configurable shell based on Brush"
 
 [dependencies]
 anyhow = "1"
-brush-builtins = { package = "brushx-builtins", version = "0.1.1" }
-brush-core = { package = "brushx-core", version = "0.1.1" }
-brush-interactive = { package = "brushx-interactive", version = "0.1.1", default-features = false, features = ["hosted-session", "minimal", "reedline", "vt"] }
+brush-builtins = { package = "brushx-builtins", version = "0.1.2" }
+brush-core = { package = "brushx-core", version = "0.1.2" }
+brush-interactive = { package = "brushx-interactive", version = "0.2.0", default-features = false, features = ["hosted-session", "minimal", "reedline", "vt"] }
 etcetera = "0.11"
 jiff = "1"
 mlua = { version = "0.12.3", features = ["lua54", "vendored", "serde", "send", "error-send"] }

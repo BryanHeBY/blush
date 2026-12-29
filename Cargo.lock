@@ -234,16 +234,16 @@ dependencies = [
 
 [[package]]
 name = "brushx-builtins"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64aaed83364c016da933adb7485266d23f523caa16f268e7ba7d79a9f24b4e3e"
+checksum = "4e613d6122534bc37ab828e65285614270b4d07cebebe2dd19cc9efcd2ef376d"
 dependencies = [
  "brushx-core",
  "brushx-parser",
  "brushx-winnow-args-adapter",
  "cfg-if",
  "fancy-regex",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "nix 0.32.0",
  "procfs",
  "rlimit",
@@ -258,9 +258,9 @@ dependencies = [
 
 [[package]]
 name = "brushx-core"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5a6bcdbdf2186b48c11cdf048ea5bdfec210da209db9918925a54cbf2921c73"
+checksum = "a2477c49a58bf83cbf7105f1af1ba1f0d5c545e1d1e0d62e74a66d9300c4ae18"
 dependencies = [
  "async-recursion",
  "async-trait",
@@ -276,7 +276,7 @@ dependencies = [
  "getrandom",
  "hostname",
  "inherent",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "jiff",
  "libc",
  "nix 0.32.0",
@@ -301,9 +301,9 @@ dependencies = [
 
 [[package]]
 name = "brushx-interactive"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6129546cf4dc134b796110d30f305edac9b0057603f744dd6569dc95e89c57d8"
+checksum = "1621a2c484f19f6bfa29c5bc2b4cd5930ea7f10ba2fcbd4b993f150f8b7e2f95"
 dependencies = [
  "bon",
  "brushx-core",
@@ -324,9 +324,9 @@ dependencies = [
 
 [[package]]
 name = "brushx-parser"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4a7d09792f721ff37618a85805bae41775e14dea994feac0aba4aa989aec055"
+checksum = "188530abedc4f29eadce7e85a3ae0d1b4fc36a9509f2f1111e9686f22ea4f73e"
 dependencies = [
  "bon",
  "cached",
@@ -341,9 +341,9 @@ dependencies = [
 
 [[package]]
 name = "brushx-reedline"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e82f6b77f3d5fb556a8e318711812d9133c28ccfe866efca4aea3d5c9fa383f"
+checksum = "1acb68c0f3ee70452d2e0a1fe3778f5544f34da63c184b8a386ce06d9e33dcd1"
 dependencies = [
  "crossterm",
  "crossterm_winapi",
@@ -793,9 +793,9 @@ dependencies = [
 
 [[package]]
 name = "fancy-regex"
-version = "0.20.2"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
 dependencies = [
  "bit-set",
  "regex-automata",
@@ -1215,6 +1215,15 @@ name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]

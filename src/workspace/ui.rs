@@ -413,8 +413,13 @@ fn card_rows(
         let size = Size::new(width, 1);
         let mut parser = vt100::Parser::new(size.rows, size.cols, 0);
         parser.process(prompt.trim_end().as_bytes());
-        title.spans.extend(screen_row(parser.screen(), 0).spans);
-        if !prompt.is_empty() {
+        let marker = screen_row(parser.screen(), 0);
+        let has_separator = marker
+            .spans
+            .last()
+            .is_some_and(|span| span.content.ends_with(char::is_whitespace));
+        title.spans.extend(marker.spans);
+        if !prompt.is_empty() && !has_separator {
             title.spans.push(Span::raw(" "));
         }
     }
@@ -526,9 +531,13 @@ fn screen_rows(screen: &vt100::Screen, trim: bool) -> Vec<Line<'static>> {
 }
 
 fn screen_row(screen: &vt100::Screen, row: u16) -> Line<'static> {
+    screen_row_prefix(screen, row, screen.size().1.get())
+}
+
+fn screen_row_prefix(screen: &vt100::Screen, row: u16, columns: u16) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut empty = String::new();
-    for col in 0..screen.size().1.get() {
+    for col in 0..columns {
         let Some(cell) = screen.cell(row, col) else {
             break;
         };
@@ -602,12 +611,24 @@ fn editor_rows(
         let mut right = vt100::Parser::new(Size::new(width, 1).rows, size.cols, 0);
         right.process(display.right_prompt.as_bytes());
         let right = screen_row(right.screen(), 0);
-        let used = lines[0].width() + right.width();
-        if used < usize::from(width) {
-            lines[0]
-                .spans
-                .push(Span::raw(" ".repeat(usize::from(width) - used)));
-            lines[0].spans.extend(right.spans);
+        let screen = parser.screen();
+        // A background fill can occupy the whole row without occupying text columns.
+        let left_end = (0..width)
+            .rfind(|&col| {
+                screen
+                    .cell(0, col)
+                    .is_some_and(|cell| cell.has_contents() || cell.is_wide_continuation())
+            })
+            .map_or(0, |col| col + 1);
+        let right_start = usize::from(width).saturating_sub(right.width());
+        if usize::from(left_end) < right_start {
+            let mut left = screen_row_prefix(screen, 0, right_start as u16);
+            let gap = right_start.saturating_sub(left.width());
+            if gap > 0 {
+                left.spans.push(Span::raw(" ".repeat(gap)));
+            }
+            left.spans.extend(right.spans);
+            lines[0] = left;
         }
     }
     for piece in [&display.status, &display.footer] {

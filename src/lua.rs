@@ -249,7 +249,7 @@ impl LuaRuntime {
                 }
             })));
         let mut state = self.state.lock().expect("Lua session state");
-        live.extensions.set_theme(state.theme.clone());
+        live.extensions.set_theme(theme::editor_theme(&state.theme));
         let State {
             keys,
             key_registration,
@@ -277,6 +277,8 @@ mod tests {
             br##"
                 local b = require("blush")
                 local theme = b.ui.theme
+                assert(theme.get("input.background") == "#2b2f40")
+                assert(theme.overrides("input.background") == nil)
                 theme.set({
                     syntax = { comment = { fg = "#112233", italic = true } },
                     completion = { directory = { fg = { r = 10, g = 20, b = 30 } } },
@@ -303,6 +305,11 @@ mod tests {
                 assert(theme.get("completion.selected_match.bg") == "blue")
                 assert(theme.get("completion.selected_match.underline") == true)
                 assert(theme.overrides("syntax.comment.italic") == nil)
+                assert(theme.get("input.background") == "#2b2f40")
+                theme.patch("input.background", "default")
+                assert(theme.get("input.background") == "default")
+                theme.reset("input.background")
+                assert(theme.get("input.background") == "#2b2f40")
                 theme.reset()
                 assert(next(theme.overrides()) == nil)
                 assert(theme.describe()["syntax.comment"].fields.italic == "boolean")

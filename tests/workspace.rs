@@ -79,6 +79,7 @@ impl Workspace {
             .env_remove("BASH_ENV")
             .env_remove("PROMPT_COMMAND")
             .env_remove("INPUTRC")
+            .env_remove("NO_COLOR")
             .stdin(Stdio::from(tty.slave.try_clone()?))
             .stdout(Stdio::from(tty.slave.try_clone()?))
             .stderr(Stdio::from(tty.slave));
@@ -508,6 +509,46 @@ require("blush").ui.prompt.set_provider(p.default { symbols = "ascii" })
         card(screen, "[1] $ echo card-output").is_some_and(|card| {
             card.contains("exit 0") && card.lines().any(|line| line == "card-output")
         })
+    })?;
+    session.finish()
+}
+
+#[test]
+fn classic_prompt_fills_the_header_and_keeps_the_right_prompt_visible() -> Result<()> {
+    let mut session = Workspace::start_with_prompt(
+        None,
+        Some(
+            r#"
+local p = require("blush.prompt")
+require("blush").ui.prompt.set_provider(p.classic { symbols = "ascii" })
+"#,
+        ),
+        ">",
+    )?;
+    session.send(b"false\r")?;
+    session.until("exit status on the prompt header", |screen| {
+        screen
+            .lines()
+            .any(|line| line.contains('~') && line.trim_end().ends_with("exit 1"))
+    })?;
+    let screen = session.screen.screen();
+    let (rows, columns) = screen.size();
+    let row = (0..rows.get())
+        .find(|&row| screen.cell(row, 0).unwrap().bgcolor() == vt100::Color::Rgb(54, 58, 80))
+        .context("missing classic prompt header background")?;
+    for column in [0, columns.get() / 2, columns.get() - 1] {
+        assert_eq!(
+            screen.cell(row, column).unwrap().bgcolor(),
+            vt100::Color::Rgb(54, 58, 80)
+        );
+    }
+    assert_eq!(
+        screen.cell(row + 1, 0).unwrap().bgcolor(),
+        vt100::Color::Rgb(43, 47, 64)
+    );
+    session.send(b":\r")?;
+    session.until("successful command after the failed command", |screen| {
+        card(screen, "[2] > :").is_some_and(|card| card.contains("exit 0"))
     })?;
     session.finish()
 }

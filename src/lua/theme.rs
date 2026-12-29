@@ -9,6 +9,9 @@ use super::State;
 use crate::cli::Backend;
 
 const BACKGROUND: &str = "input.background";
+const CONTINUATION: &str = "prompt.continuation";
+const DEFAULT_INPUT_BACKGROUND: Color = Color::Rgb(0x2b, 0x2f, 0x40);
+const DEFAULT_PROMPT_HEADER_BACKGROUND: Color = Color::Rgb(0x36, 0x3a, 0x50);
 const COLORS: &[(&str, Color)] = &[
     ("default", Color::Default),
     ("black", Color::Black),
@@ -136,11 +139,52 @@ fn current(state: &Mutex<State>) -> UiTheme {
     (*state.lock().expect("Lua session state").theme).clone()
 }
 
+pub(super) fn input_background(theme: &UiTheme) -> Color {
+    theme
+        .overrides(BACKGROUND)
+        .bg
+        .unwrap_or(DEFAULT_INPUT_BACKGROUND)
+}
+
+pub(super) fn prompt_header_background(theme: &UiTheme) -> Color {
+    if let Some(background) = theme.overrides("prompt.left").bg {
+        return background;
+    }
+    let background = input_background(theme);
+    if background == DEFAULT_INPUT_BACKGROUND {
+        return DEFAULT_PROMPT_HEADER_BACKGROUND;
+    }
+    let Color::Rgb(r, g, b) = background else {
+        // Named and indexed colors are resolved by the terminal's palette.
+        return background;
+    };
+    let luma = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
+    let target = if luma < 128_000 { 255 } else { 0 };
+    let tint = |channel| ((91 * u16::from(channel) + 9 * target + 50) / 100) as u8;
+    Color::Rgb(tint(r), tint(g), tint(b))
+}
+
+/// Resolve the Blush defaults when publishing to BrushX and keep Lua overrides separate.
+pub(super) fn editor_theme(overrides: &Arc<UiTheme>) -> Arc<UiTheme> {
+    let mut background = overrides.overrides(BACKGROUND);
+    let mut continuation = overrides.overrides(CONTINUATION);
+    if background.bg.is_some() && continuation.bg.is_some() {
+        return overrides.clone();
+    }
+    let input_color = input_background(overrides);
+    background.bg = Some(input_color);
+    continuation.bg.get_or_insert(input_color);
+    let mut theme = (**overrides).clone();
+    theme.set(BACKGROUND, Some(background));
+    theme.set(CONTINUATION, Some(continuation));
+    Arc::new(theme)
+}
+
 fn publish(state: &Mutex<State>, theme: UiTheme) {
     let theme = Arc::new(theme);
     let mut state = state.lock().expect("Lua session state");
     if let Some(live) = state.live.as_ref().and_then(std::sync::Weak::upgrade) {
-        live.extensions.set_theme(theme.clone());
+        live.extensions.set_theme(editor_theme(&theme));
     }
     state.theme = theme;
 }
@@ -345,15 +389,18 @@ fn read(lua: &Lua, theme: &UiTheme, path: &str, overrides: bool) -> mlua::Result
         if overrides {
             theme.overrides(role)
         } else {
-            theme.get(role).unwrap_or_default()
+            let mut style = theme.get(role).unwrap_or_default();
+            if role == BACKGROUND {
+                style.bg = Some(input_background(theme));
+            } else if role == CONTINUATION {
+                style.bg.get_or_insert_with(|| input_background(theme));
+            }
+            style
         }
     };
     let value = |role: &str| -> mlua::Result<Value> {
         let mut style = style(role);
         if role == BACKGROUND {
-            if !overrides && style.bg.is_none() {
-                style.bg = Some(Color::Default);
-            }
             return field_value(lua, Field::Color(&mut style.bg));
         }
         let result = lua.create_table()?;

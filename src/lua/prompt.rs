@@ -9,6 +9,7 @@ mod probe;
 mod project;
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
@@ -17,7 +18,7 @@ use std::{
 
 use brush_interactive::{
     session::{InputRoundId, InputRoundSnapshot},
-    theme::StylePatch,
+    theme::{Color, StylePatch},
 };
 use mlua::{Function, Lua, Table, UserData, Value};
 
@@ -25,7 +26,7 @@ use super::{
     State, presentation,
     query::{Query, QueryCache, QueryEnvironment, QueryPolicy, QueryResult, RefreshTarget},
     symbols,
-    theme::apply_style_fields,
+    theme::{apply_style_fields, input_background, prompt_header_background},
 };
 use layout::{Layout, Segment};
 use modules::{Module, Outcome, Predicate};
@@ -65,6 +66,8 @@ struct Context<'a> {
     jobs: usize,
     width: Option<usize>,
     color: bool,
+    input_background: Color,
+    prompt_header_background: Color,
     symbols: symbols::Selection,
     round_clock: Option<Arc<str>>,
 }
@@ -119,12 +122,15 @@ impl Runtime {
             .ok_or_else(|| mlua::Error::runtime("Blush session ended"))?;
         let round = super::round_snapshot(&state);
         let refresh = RefreshTarget::current(&state);
-        let (color, symbols, round_clock) = {
+        let (color, symbols, round_clock, input_background, prompt_header_background) = {
             let state = state.lock().unwrap();
+            let theme = state.active_theme.as_ref().unwrap_or(&state.theme);
             (
                 state.color,
                 state.symbols.select(symbols),
                 state.round_clock.clone(),
+                input_background(theme),
+                prompt_header_background(theme),
             )
         };
         Ok(Context {
@@ -141,6 +147,8 @@ impl Runtime {
             jobs: lua.get::<Option<usize>>("jobs")?.unwrap_or_default(),
             width: lua.get("width")?,
             color,
+            input_background,
+            prompt_header_background,
             symbols,
             round_clock,
             lua,
@@ -260,6 +268,7 @@ struct Spec {
     profiles: Vec<(Predicate, LayoutSpec)>,
     separator: String,
     accent: bool,
+    paint_prompt_background: bool,
     palette: HashMap<String, StylePatch>,
     symbols: symbols::Mode,
 }
@@ -286,6 +295,7 @@ impl Spec {
             profiles: Vec::new(),
             separator: " ".into(),
             accent: true,
+            paint_prompt_background: true,
             palette: HashMap::new(),
             symbols: symbol_mode(&options)?,
         })
@@ -328,6 +338,7 @@ impl Spec {
                 .get::<Option<String>>("separator")?
                 .unwrap_or_else(|| " ".into()),
             accent,
+            paint_prompt_background: false,
             palette,
             symbols: symbol_mode(&table)?,
         })
@@ -356,14 +367,23 @@ impl Spec {
             *status = "hidden";
             *detail = "terminal width".into();
         });
+        let header_style = nu_ansi_term::Style::new().on(ctx.prompt_header_background);
+        let paint_header = self.paint_prompt_background && ctx.color;
+        let separator = if paint_header {
+            Cow::Owned(header_style.paint(&self.separator).to_string())
+        } else {
+            Cow::Borrowed(self.separator.as_str())
+        };
+        let mut left = layout::format(&layout.left, &separator, ctx.color);
+        if paint_header && let Some(end) = left.find('\n') {
+            // Fill the metadata row to the terminal margin without moving the cursor.
+            left.insert_str(end, &header_style.paint("\x1b[K").to_string());
+        }
         let result = lua.create_table()?;
-        result.set(
-            "left",
-            layout::format(&layout.left, &self.separator, ctx.color),
-        )?;
+        result.set("left", left)?;
         result.set(
             "right",
-            layout::format(&layout.right, &self.separator, ctx.color),
+            layout::format(&layout.right, &separator, ctx.color),
         )?;
         for (name, modules) in [
             ("continuation", &selected.continuation),
@@ -371,7 +391,7 @@ impl Spec {
         ] {
             if let Some(modules) = modules {
                 let segments = self.collect(rt, &ctx, modules, &mut diagnostics, explain);
-                result.set(name, layout::format(&segments, &self.separator, ctx.color))?;
+                result.set(name, layout::format(&segments, &separator, ctx.color))?;
             }
         }
         if explain {
@@ -403,6 +423,13 @@ impl Spec {
             let (status, detail) = match module.evaluate(rt, ctx) {
                 Outcome::Show(text) => {
                     let mut style = module.base_style(self.accent, ctx.status);
+                    if self.paint_prompt_background {
+                        style.background = Some(if module.name == "character" {
+                            ctx.input_background
+                        } else {
+                            ctx.prompt_header_background
+                        });
+                    }
                     if let Some(palette) = self.palette.get(&module.name) {
                         style = palette.apply(style);
                     }
@@ -631,6 +658,44 @@ pub(super) fn install(lua: &Lua, state: &Arc<Mutex<State>>) -> mlua::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_prompt_uses_a_tint_of_the_input_background() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let state = Arc::new(Mutex::new(State {
+            color: true,
+            ..State::default()
+        }));
+        let ui = lua.create_table()?;
+        super::super::theme::install(&lua, &ui, &state)?;
+        lua.globals().set("theme", ui.get::<Table>("theme")?)?;
+        install(&lua, &state)?;
+        lua.load(
+            r##"
+local prompt = require("blush.prompt").classic { symbols = "ascii" }
+local function check(header_color, input_color)
+    local rendered = prompt({ cwd = "/project", jobs = 1, last_exit_status = 1 })
+    local header, marker = rendered.left:match("^(.-)\n(.*)$")
+    assert(header:find("/project", 1, true))
+    assert(header:find("\027[48;2;" .. header_color .. "m\027[K\027[0m", 1, true))
+    assert(marker:find("48;2;" .. input_color, 1, true) and marker:find("m!> \027[0m", 1, true))
+    assert(rendered.right:find("\027[48;2;" .. header_color .. "m \027[0m", 1, true))
+    assert(rendered.transient:find("48;2;" .. input_color, 1, true))
+end
+check("54;58;80", "43;47;64")
+theme.patch("input.background", "#000000")
+check("23;23;23", "0;0;0")
+theme.patch("input.background", "#332449")
+assert(theme.get("prompt.continuation.bg") == "#332449")
+check("69;56;89", "51;36;73")
+theme.patch("input.background", "#f4efff")
+check("222;217;232", "244;239;255")
+theme.patch("prompt.left.bg", "#123456")
+check("18;52;86", "244;239;255")
+"##,
+        )
+        .exec()
+    }
 
     #[test]
     fn composes_profiles_and_explains_hidden_modules() -> mlua::Result<()> {

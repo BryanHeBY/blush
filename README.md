@@ -239,7 +239,7 @@ local git_prefix = branch_icon ~= "" and branch_icon or "git:"
 local folder_icon = s.icon("folder", "auto", true) -- nil if there is no icon for bold text
 ```
 
-The available symbol modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. `auto` uses Nerd Font glyphs when coverage is declared or suggested by a direct WezTerm session. Otherwise it uses Unicode if the locale declares UTF-8, or ASCII. SSH and multiplexers suppress the WezTerm hint. Emoji remain opt-in.
+The available symbol modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. `auto` uses Nerd Font glyphs when coverage is declared or suggested by the bundled fonts in a direct WezTerm, Kitty, or Ghostty session. Otherwise it uses Unicode if the locale declares UTF-8, or ASCII. SSH and multiplexers suppress automatic font hints. Emoji remain opt-in.
 
 `symbols.get(name[, mode])` returns a glyph or its text fallback. `symbols.icon(name[, mode[, bold]])` returns just the icon or `nil` so a Lua prompt can supply its own fallback. Leave the mode as `"auto"` to keep per-glyph detection. An explicit `"nerd"` mode or a positive Nerd Font declaration bypasses that filtering.
 

@@ -50,6 +50,7 @@ pub(super) struct Capabilities {
     utf8: bool,
     layered: bool,
     nerd_font_hint: bool,
+    frontend: Option<&'static str>,
 }
 
 impl Capabilities {
@@ -75,12 +76,36 @@ impl Capabilities {
             let locale = locale.to_ascii_lowercase();
             locale.contains("utf-8") || locale.contains("utf8")
         });
-        let wezterm = program
-            .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case("wezterm"))
-            || term.as_deref() == Some("wezterm");
+        let named = |name| {
+            program
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(name))
+        };
+        let frontend = match term.as_deref() {
+            Some("xterm-kitty") => Some("kitty"),
+            Some("xterm-ghostty") => Some("ghostty"),
+            Some("wezterm") => Some("wezterm"),
+            _ if named("kitty") => Some("kitty"),
+            _ if named("ghostty") => Some("ghostty"),
+            _ if named("wezterm") => Some("wezterm"),
+            _ if program.is_some() => None,
+            _ if var("GHOSTTY_RESOURCES_DIR").is_some() => Some("ghostty"),
+            _ if var("KITTY_WINDOW_ID").is_some() => Some("kitty"),
+            _ => None,
+        };
+        let bundled = match frontend {
+            Some("wezterm" | "ghostty") => true,
+            Some("kitty") if named("kitty") => var("TERM_PROGRAM_VERSION").is_none_or(|version| {
+                let mut numbers = version.split('.');
+                let major = numbers.next().and_then(|part| part.parse::<u32>().ok());
+                let minor = numbers.next().and_then(|part| part.parse::<u32>().ok());
+                !matches!((major, minor), (Some(0), Some(0..=35)))
+            }),
+            Some("kitty") => true,
+            _ => false,
+        };
         // A terminal's default font fallback is only a hint about its current profile.
-        let nerd_font_hint = tty && !layered && term.as_deref() != Some("dumb") && wezterm;
+        let nerd_font_hint = tty && !layered && term.as_deref() != Some("dumb") && bundled;
         Self {
             term,
             program,
@@ -89,6 +114,7 @@ impl Capabilities {
             utf8,
             layered,
             nerd_font_hint,
+            frontend,
         }
     }
 
@@ -96,7 +122,10 @@ impl Capabilities {
         if self.layered {
             self.term.as_deref()
         } else {
-            self.program.as_deref().or(self.term.as_deref())
+            self.program
+                .as_deref()
+                .or(self.frontend)
+                .or(self.term.as_deref())
         }
     }
 
@@ -259,6 +288,54 @@ mod tests {
                 .select(Mode::Emoji, GlyphOverrides::default())
                 .get("folder")?,
             "📁"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_and_ghostty_use_bundled_icons_with_individual_fallbacks() -> mlua::Result<()> {
+        for (variable, value) in [
+            ("TERM", "xterm-kitty"),
+            ("KITTY_WINDOW_ID", "1"),
+            ("TERM", "xterm-ghostty"),
+            ("GHOSTTY_RESOURCES_DIR", "/example/ghostty"),
+        ] {
+            let select =
+                |env: &[(&str, &str)]| detect(true, env).select(Mode::Auto, Default::default());
+            let direct = select(&[(variable, value)]);
+            assert_eq!(direct.get("git.branch")?, "\u{e0a0}");
+            assert_eq!(direct.icon("folder", true)?, Some("\u{f07b}"));
+            assert_eq!(direct.icon("drive.network", true)?, None);
+            assert_eq!(direct.get("drive.network")?, "net");
+            assert_eq!(
+                select(&[(variable, value), ("TMUX", "active")]).get("git.branch")?,
+                ""
+            );
+        }
+        let old = detect(
+            true,
+            &[
+                ("TERM_PROGRAM", "kitty"),
+                ("TERM_PROGRAM_VERSION", "0.35.2"),
+            ],
+        );
+        assert_eq!(
+            old.select(Mode::Auto, Default::default())
+                .get("git.branch")?,
+            ""
+        );
+        let modern = detect(
+            true,
+            &[
+                ("TERM_PROGRAM", "kitty"),
+                ("TERM_PROGRAM_VERSION", "0.36.0"),
+            ],
+        );
+        assert_eq!(
+            modern
+                .select(Mode::Auto, Default::default())
+                .get("git.branch")?,
+            "\u{e0a0}"
         );
         Ok(())
     }

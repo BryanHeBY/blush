@@ -168,6 +168,113 @@ mod terminal {
     }
 
     #[test]
+    fn lua_prompt_example_paints_whole_header_and_respects_explicit_ps1() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/blush.lua");
+        let mut command = stock_prompt_command(temp.path(), None)?;
+        command
+            .arg("--config")
+            .arg(config)
+            .env("LC_ALL", "C")
+            .env_remove("TERM_PROGRAM");
+        let mut session = Session::spawn(command)?;
+        session.set_expect_timeout(Some(Duration::from_secs(5)));
+        expect_frame(&mut session, "~/prompt-fixture")?;
+        expect_frame(&mut session, "\x1b[48;2;54;58;80m\x1b[K")?;
+        let input = expect_frame(&mut session, "> ")?;
+        assert!(String::from_utf8_lossy(&input).contains("48;2;43;47;64"));
+
+        session.send_line(r"PS1='sample:\W> '")?;
+        expect_frame(&mut session, "sample:prompt-fixture> ")?;
+        session.send_line("exit")?;
+        session.expect(expectrl::Eof)?;
+        Ok(())
+    }
+
+    #[test]
+    fn detailed_lua_prompt_shows_git_and_keeps_ssh_identity_on_narrow_terminals()
+    -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/blush.lua");
+        let source = fs::read_to_string(example)?;
+        let config = temp.path().join("detailed.lua");
+        fs::write(
+            &config,
+            source
+                .replace(
+                    "local prompt_style = \"classic\"",
+                    "local prompt_style = \"detailed\"",
+                )
+                .replace(
+                    "return render_prompt(ctx)",
+                    r#"ctx.terminal.columns = tonumber(os.getenv("PROMPT_WIDTH"))
+    local connection = prompt.connection()
+    assert(connection.transport == "ssh" and connection.hostname == "buildbox")
+    assert(connection.ssh.tty == "/dev/pts/example")
+    assert(connection.ssh.client.address == "2001:db8::1" and connection.ssh.client.port == 12000)
+    assert(connection.ssh.server.port == 22)
+    local server_address = ctx.terminal.columns == 120 and "2001:db8::2" or nil
+    assert(connection.ssh.server.address == server_address)
+    assert(ctx.terminal.backend == "reedline" and ctx.terminal.color == false)
+    return render_prompt(ctx)"#,
+                ),
+        )?;
+        let startup = temp.path().join("ssh.rc");
+        fs::write(&startup, "HOSTNAME=buildbox\n")?;
+        let repository = temp.path().join("prompt-fixture");
+        fs::create_dir(&repository)?;
+        assert!(
+            Command::new("git")
+                .args(["init", "--quiet", "--initial-branch=main"])
+                .current_dir(&repository)
+                .status()?
+                .success()
+        );
+        fs::write(repository.join("untracked"), "")?;
+
+        let account = whoami::username()?;
+        let wide = format!("# {account} @ buildbox in ~/prompt-fixture on git:main x [");
+        let narrow = "# @buildbox in ~/prompt-fixture on git:main x";
+        for (width, header) in [("120", wide.as_str()), ("47", narrow)] {
+            let mut command = stock_prompt_command(temp.path(), Some(&startup))?;
+            command
+                .arg("--config")
+                .arg(&config)
+                .arg("--disable-color")
+                .env("SSH_TTY", "/dev/pts/example")
+                .env("SSH_CLIENT", "2001:db8::1 12000 22")
+                .env(
+                    "SSH_CONNECTION",
+                    if width == "120" {
+                        "2001:db8::1 12000 2001:db8::2 22"
+                    } else {
+                        "2001:db8::1 invalid-port 2001:db8::2 22"
+                    },
+                )
+                .env("PROMPT_WIDTH", width);
+            let mut session = Session::spawn(command)?;
+            session.set_expect_timeout(Some(Duration::from_secs(5)));
+            expect_frame(&mut session, header)?;
+            if width == "120" {
+                session.expect(expectrl::Regex(r"\d{2}:\d{2}:\d{2}\]"))?;
+            }
+            let marker = expect_frame(&mut session, "$ ")?;
+            if width == "47" {
+                let has_clock = marker.windows(4).any(|bytes| {
+                    bytes[0] == b'['
+                        && bytes[1].is_ascii_digit()
+                        && bytes[2].is_ascii_digit()
+                        && bytes[3] == b':'
+                });
+                assert!(!has_clock, "{:?}", String::from_utf8_lossy(&marker));
+            }
+            session.send_line("exit")?;
+            session.expect(expectrl::Eof)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn native_reedline_compacts_the_prompt_only_after_submission() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let config = temp.path().join("prompt.lua");

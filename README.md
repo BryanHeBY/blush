@@ -14,7 +14,7 @@ cargo build --locked
 ./target/debug/blush -c 'printf "%s\n" "$1"' blush example
 ```
 
-When Blush reads commands from a terminal, it first looks for `~/.blush/blush.lua`. The fallback is `$XDG_CONFIG_HOME/blush/blush.lua`, or `~/.config/blush/blush.lua` when `XDG_CONFIG_HOME` is unset. On Windows it also checks `%APPDATA%\blush\blush.lua`. Copy [the example](examples/blush.lua) to the appropriate path.
+When Blush reads commands from a terminal, it first looks for `~/.blush/blush.lua`. The fallback is `$XDG_CONFIG_HOME/blush/blush.lua`, or `~/.config/blush/blush.lua` when `XDG_CONFIG_HOME` is unset. On Windows it also checks `%APPDATA%\blush\blush.lua`. The [default configuration example](examples/blush.lua) groups the settings by feature and shows how to customize the prompt and input colors. Copy it to your configuration path or preview it with `--config`.
 
 `-c`, script files, and input from a pipe use built-in Blush defaults unless you pass `--config FILE`. This also applies to `-i -c` and remote SSH commands. `--no-config` skips Lua configuration in a terminal. Errors in an explicitly selected file stop startup. Errors in a discovered file are reported and startup continues with defaults. For example, `require("theme")` can load `lua/theme.lua` or `theme.lua` relative to the entry file.
 
@@ -146,7 +146,7 @@ end)
 
 `blush-prompt` ships with Blush and loads as `require("blush.prompt")`. Rust detects projects, runs and caches probes, applies styles, and lays out the segments. Put the composition and any custom callbacks in your `blush.lua`.
 
-Blush enables the classic two-line prompt automatically in interactive Reedline sessions that use the shell-initialized `PS1`. This includes Workspace and sessions started with `--no-config`. An explicit Lua prompt provider takes priority. To review or change the symbol mode, see [the example config](examples/blush.lua). Calling `b.ui.prompt.set_provider(nil)` clears the Lua override and resumes automatic selection. A provider that returns `nil` uses the shell's prompt for that render.
+Blush enables the classic two-line prompt automatically in interactive Reedline sessions that use the shell-initialized `PS1`. This includes Workspace and sessions started with `--no-config`. An explicit Lua prompt provider takes priority. Calling `b.ui.prompt.set_provider(nil)` clears the Lua override and resumes automatic selection. A provider that returns `nil` uses the shell's prompt for that render. The [example config](examples/blush.lua) implements both layouts in Lua. Set `prompt_style` to `"classic"` or `"detailed"` to choose one.
 
 Pass either preset to `b.ui.prompt.set_provider`.
 
@@ -254,7 +254,7 @@ local title = ansi.paint("Blush", { fg = "bright_magenta", bg = "#363a50", bold 
 local fill_to_margin = ansi.paint(ansi.clear_to_eol, { bg = "#363a50" })
 ```
 
-In a prompt callback, check `ctx.terminal.color` before adding ANSI styling.
+In a prompt callback, check `ctx.terminal.color` before adding ANSI styling. The [example config](examples/blush.lua) uses it to fill the header row and style the input and transient markers.
 
 ### Highlighting
 

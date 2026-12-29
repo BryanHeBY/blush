@@ -170,24 +170,35 @@ mod terminal {
     #[test]
     fn lua_prompt_example_paints_whole_header_and_respects_explicit_ps1() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
-        let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/blush.lua");
-        let mut command = stock_prompt_command(temp.path(), None)?;
-        command
-            .arg("--config")
-            .arg(config)
-            .env("LC_ALL", "C")
-            .env_remove("TERM_PROGRAM");
-        let mut session = Session::spawn(command)?;
-        session.set_expect_timeout(Some(Duration::from_secs(5)));
-        expect_frame(&mut session, "~/prompt-fixture")?;
-        expect_frame(&mut session, "\x1b[48;2;54;58;80m\x1b[K")?;
-        let input = expect_frame(&mut session, "> ")?;
-        assert!(String::from_utf8_lossy(&input).contains("48;2;43;47;64"));
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/blush.lua");
+        let detailed = temp.path().join("detailed.lua");
+        fs::write(
+            &detailed,
+            fs::read_to_string(&example)?.replace(
+                "local prompt_style = \"classic\"",
+                "local prompt_style = \"detailed\"",
+            ),
+        )?;
+        for (config, marker) in [(example, "> "), (detailed, "$ ")] {
+            let mut command = stock_prompt_command(temp.path(), None)?;
+            command
+                .arg("--config")
+                .arg(config)
+                .env("LC_ALL", "C")
+                .env_remove("TERM_PROGRAM");
+            let mut session = Session::spawn(command)?;
+            session.set_expect_timeout(Some(Duration::from_secs(5)));
+            let header = expect_frame(&mut session, "~/prompt-fixture")?;
+            assert!(String::from_utf8_lossy(&header).contains("48;2;54;58;80"));
+            expect_frame(&mut session, "\x1b[48;2;54;58;80m\x1b[K")?;
+            let input = expect_frame(&mut session, marker)?;
+            assert!(String::from_utf8_lossy(&input).contains("48;2;43;47;64"));
 
-        session.send_line(r"PS1='sample:\W> '")?;
-        expect_frame(&mut session, "sample:prompt-fixture> ")?;
-        session.send_line("exit")?;
-        session.expect(expectrl::Eof)?;
+            session.send_line(r"PS1='sample:\W> '")?;
+            expect_frame(&mut session, "sample:prompt-fixture> ")?;
+            session.send_line("exit")?;
+            session.expect(expectrl::Eof)?;
+        }
         Ok(())
     }
 
@@ -440,9 +451,13 @@ require("blush").ui.prompt.set_provider(p.default { symbols = "ascii" })
             }
             let mut session = Session::spawn(command)?;
             session.set_expect_timeout(Some(Duration::from_secs(5)));
-            expect_frame(&mut session, &format!("\x1b[{color}mbuildbox"))?;
-            expect_frame(&mut session, "\x1b[1;33m~/prompt-fixture")?;
-            expect_frame(&mut session, "\x1b[1;91m$ ")?;
+            expect_frame(
+                &mut session,
+                &format!("\x1b[48;2;54;58;80;{color}mbuildbox"),
+            )?;
+            expect_frame(&mut session, "\x1b[1;48;2;54;58;80;33m~/prompt-fixture")?;
+            expect_frame(&mut session, "\x1b[48;2;54;58;80m\x1b[K")?;
+            expect_frame(&mut session, "\x1b[1;48;2;43;47;64;91m$ ")?;
             session.send_line("exit")?;
             session.expect(expectrl::Eof)?;
         }
@@ -484,7 +499,7 @@ end)
         let width = header.width() + " [00:00:00] ".len();
         for (columns, color, marker) in [
             (width, false, format!("{header} [")),
-            (120, true, "\x1b[31m x\x1b[0m [".into()),
+            (120, true, "\x1b[48;2;54;58;80;31m x\x1b[0m".into()),
         ] {
             let mut command = stock_prompt_command(temp.path(), Some(&startup))?;
             command

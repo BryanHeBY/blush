@@ -1,5 +1,7 @@
 //! Renders the default two-line prompt and its compact submission marker.
 
+use std::borrow::Cow;
+
 use mlua::{Lua, Table};
 use nu_ansi_term::{Color, Style};
 
@@ -55,11 +57,14 @@ impl DefaultPrompt {
         if !compact && let Some(clock) = &ctx.round_clock {
             left.push(Segment::new(format!("[{clock}]"), 0, Style::new()));
         }
+        for segment in &mut left {
+            segment.set_background(ctx.prompt_header_background);
+        }
         left.push(Segment::new("\n".into(), PINNED, Style::new()));
         left.push(Segment::new(
             self.character.clone(),
             PINNED,
-            Color::LightRed.bold(),
+            Color::LightRed.bold().on(ctx.input_background),
         ));
 
         let right = self
@@ -69,21 +74,40 @@ impl DefaultPrompt {
                 Outcome::Show(text) => Some(Segment::new(
                     text,
                     module.priority,
-                    module.base_style(true, ctx.status),
+                    module
+                        .base_style(true, ctx.status)
+                        .on(ctx.prompt_header_background),
                 )),
                 _ => None,
             })
             .collect::<Vec<_>>();
         let mut layout = Layout { left, right };
         layout.fit(ctx.width, " ", |_| {});
+        let header_style = Style::new().on(ctx.prompt_header_background);
+        let separator = if ctx.color {
+            Cow::Owned(header_style.paint(" ").to_string())
+        } else {
+            Cow::Borrowed(" ")
+        };
+        let mut left = layout::format(&layout.left, &separator, ctx.color);
+        if ctx.color {
+            layout::fill_header(&mut left, header_style);
+        }
         let result = lua.create_table()?;
-        result.set("left", layout::format(&layout.left, " ", ctx.color))?;
-        result.set("right", layout::format(&layout.right, " ", ctx.color))?;
+        result.set("left", left)?;
+        result.set(
+            "right",
+            layout::format(&layout.right, &separator, ctx.color),
+        )?;
         if self.transient {
             result.set(
                 "transient",
                 layout::format(
-                    &[Segment::new(self.character.clone(), PINNED, MUTED.normal())],
+                    &[Segment::new(
+                        self.character.clone(),
+                        PINNED,
+                        MUTED.on(ctx.input_background),
+                    )],
                     " ",
                     ctx.color,
                 ),

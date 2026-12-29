@@ -30,6 +30,7 @@ local colors = {
     header = "#363a50",
     input = "#2b2f40",
 }
+local header_background = { bg = colors.header }
 
 b.ui.theme.patch {
     -- Reedline uses this background for the full input rows and Bash PS2.
@@ -45,9 +46,12 @@ local function glyph_mode(ctx)
     return symbol_mode == "auto" and ctx.terminal.symbols.mode or symbol_mode
 end
 
--- Classic prompt -------------------------------------------------------------
+local function fill_header(header)
+    -- Paint to the right margin without inserting spaces or moving the cursor.
+    return header .. ansi.paint(ansi.clear_to_eol, header_background)
+end
 
-local header_background = { bg = colors.header }
+-- Classic prompt -------------------------------------------------------------
 
 -- Compose the metadata row once. Blush fits the segments to the terminal and
 -- redraws when background Git and directory probes finish.
@@ -89,8 +93,7 @@ local function render_classic_prompt(ctx)
     -- Use a compact, neutral marker for submitted commands.
     result.transient = input_marker
     if ctx.terminal.color then
-        -- Paint to the right margin without inserting spaces or moving the cursor.
-        header = header .. ansi.paint(ansi.clear_to_eol, header_background)
+        header = fill_header(header)
         marker = ansi.paint(marker, { fg = failed and "red" or "bright_magenta", bg = colors.input })
         result.transient = ansi.paint(input_marker, { fg = "bright_black", bg = colors.input })
     end
@@ -178,6 +181,18 @@ end
 -- Each group keeps its own colors and drops as one unit when space runs out.
 local render_detailed_header = prompt.compose {
     symbols = symbol_mode,
+    separator_style = header_background,
+    palette = {
+        text = header_background,
+        ssh = header_background,
+        identity = header_background,
+        directory = header_background,
+        git = header_background,
+        clock = header_background,
+        jobs = header_background,
+        duration = header_background,
+        status = header_background,
+    },
     left = {
         prompt.text { text = "#", style = { fg = "blue", bold = true } },
         prompt.custom {
@@ -225,12 +240,18 @@ local function render_detailed_prompt(ctx)
 
     local result = render_detailed_header(ctx)
     local marker = detailed_marker
-    if terminal.color then marker = ansi.paint(marker, { fg = "bright_red", bold = true }) end
-    result.left = result.left .. "\n" .. marker
+    local header = result.left
+    if terminal.color then
+        header = fill_header(header)
+        marker = ansi.paint(marker, { fg = "bright_red", bg = colors.input, bold = true })
+    end
+    result.left = header .. "\n" .. marker
 
     -- The terminal keeps the full header in scrollback. Workspace cards use a short marker.
     if terminal.workspace then
-        result.transient = terminal.color and ansi.paint(detailed_marker, { fg = "bright_black" }) or detailed_marker
+        result.transient = terminal.color
+            and ansi.paint(detailed_marker, { fg = "bright_black", bg = colors.input })
+            or detailed_marker
     end
     return result
 end

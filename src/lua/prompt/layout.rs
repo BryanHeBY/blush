@@ -1,6 +1,6 @@
 //! Width-aware composition and ANSI rendering for prompt segments.
 
-use nu_ansi_term::Style;
+use nu_ansi_term::{Color, Style};
 use unicode_width::UnicodeWidthStr as _;
 
 pub(super) struct Segment {
@@ -38,6 +38,17 @@ impl Segment {
             priority,
             paint: Paint::Group(styles),
             diagnostic_index: None,
+        }
+    }
+
+    pub(super) fn set_background(&mut self, background: Color) {
+        match &mut self.paint {
+            Paint::Single(style) => style.background = Some(background),
+            Paint::Group(parts) => {
+                for (_, style) in parts {
+                    style.background = Some(background);
+                }
+            }
         }
     }
 
@@ -141,6 +152,13 @@ pub(super) fn format(segments: &[Segment], separator: &str, color: bool) -> Stri
         segment.render(&mut result, color);
     }
     result
+}
+
+/// Fill the header to the terminal margin without moving the cursor.
+pub(super) fn fill_header(prompt: &mut String, background: Style) {
+    if let Some(end) = prompt.find('\n') {
+        prompt.insert_str(end, &background.paint("\x1b[K").to_string());
+    }
 }
 
 /// Keeps probe and path data literal. The layout supplies its own line breaks.

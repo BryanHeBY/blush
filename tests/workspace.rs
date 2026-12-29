@@ -514,43 +514,46 @@ require("blush").ui.prompt.set_provider(p.default { symbols = "ascii" })
 }
 
 #[test]
-fn classic_prompt_fills_the_header_and_keeps_the_right_prompt_visible() -> Result<()> {
-    let mut session = Workspace::start_with_prompt(
-        None,
-        Some(
+fn prompt_presets_fill_the_header_and_keep_the_right_prompt_visible() -> Result<()> {
+    for (preset, marker) in [("classic", ">"), ("default", "$")] {
+        let config = format!(
             r#"
 local p = require("blush.prompt")
-require("blush").ui.prompt.set_provider(p.classic { symbols = "ascii" })
+require("blush").ui.prompt.set_provider(p.{preset} {{ symbols = "ascii" }})
 "#,
-        ),
-        ">",
-    )?;
-    session.send(b"false\r")?;
-    session.until("exit status on the prompt header", |screen| {
-        screen
-            .lines()
-            .any(|line| line.contains('~') && line.trim_end().ends_with("exit 1"))
-    })?;
-    let screen = session.screen.screen();
-    let (rows, columns) = screen.size();
-    let row = (0..rows.get())
-        .find(|&row| screen.cell(row, 0).unwrap().bgcolor() == vt100::Color::Rgb(54, 58, 80))
-        .context("missing classic prompt header background")?;
-    for column in [0, columns.get() / 2, columns.get() - 1] {
-        assert_eq!(
-            screen.cell(row, column).unwrap().bgcolor(),
-            vt100::Color::Rgb(54, 58, 80)
         );
+        let mut session = Workspace::start_with_prompt(None, Some(&config), marker)?;
+        session.send(b"false\r")?;
+        let is_header = |line: &str| line.contains('~') && line.trim_end().ends_with("exit 1");
+        session.until("exit status on the prompt header", |screen| {
+            screen.lines().any(is_header)
+        })?;
+        let screen = session.screen.screen();
+        let (_, columns) = screen.size();
+        let row = screen
+            .rows(0, columns.get())
+            .position(|line| is_header(&line))
+            .context("missing active prompt header")? as u16;
+        for column in [0, columns.get() / 2, columns.get() - 1] {
+            assert_eq!(
+                screen.cell(row, column).unwrap().bgcolor(),
+                vt100::Color::Rgb(54, 58, 80),
+                "{preset} header column {column}"
+            );
+        }
+        assert_eq!(
+            screen.cell(row + 1, 0).unwrap().bgcolor(),
+            vt100::Color::Rgb(43, 47, 64),
+            "{preset} input marker"
+        );
+        session.send(b":\r")?;
+        let accepted = format!("[2] {marker} :");
+        session.until("successful command after the failed command", |screen| {
+            card(screen, &accepted).is_some_and(|card| card.contains("exit 0"))
+        })?;
+        session.finish()?;
     }
-    assert_eq!(
-        screen.cell(row + 1, 0).unwrap().bgcolor(),
-        vt100::Color::Rgb(43, 47, 64)
-    );
-    session.send(b":\r")?;
-    session.until("successful command after the failed command", |screen| {
-        card(screen, "[2] > :").is_some_and(|card| card.contains("exit 0"))
-    })?;
-    session.finish()
+    Ok(())
 }
 
 #[test]

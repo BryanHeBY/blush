@@ -387,9 +387,8 @@ impl Spec {
             Cow::Borrowed(self.separator.as_str())
         };
         let mut left = layout::format(&layout.left, &separator, ctx.color);
-        if paint_header && let Some(end) = left.find('\n') {
-            // Fill the metadata row to the terminal margin without moving the cursor.
-            left.insert_str(end, &header_style.paint("\x1b[K").to_string());
+        if paint_header {
+            layout::fill_header(&mut left, header_style);
         }
         let result = lua.create_table()?;
         result.set("left", left)?;

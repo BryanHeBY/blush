@@ -151,7 +151,7 @@ Blush enables the classic two-line prompt automatically in interactive Reedline 
 Pass either preset to `b.ui.prompt.set_provider`.
 
 - `p.default()` uses a `# user @ host in path on git:branch` header with the time the input round opened, and a rose-colored `$` on the input line. A red `x` marks uncommitted Git changes. Local hosts are green and SSH hosts are light blue. The right side shows jobs, long command durations, and failure codes. On tighter terminals, the path and SSH host take priority over the clock and local identity. The full header stays in normal terminal scrollback. Workspace uses a compact marker on submitted command cards.
-- `p.classic()` selects the automatic preset with the directory icon, a purple Git branch and compact status counts, and an input marker chosen by the symbol mode. The Git branch uses `` in Nerd Font mode and a `git:` prefix in text modes. Accepted submissions use the classic compact marker in both modes.
+- `p.classic()` selects the automatic preset with a directory icon when available, a purple Git branch and compact status counts, and an input marker chosen by the symbol mode. The Git branch uses `` when the policy allows that glyph, with `git:` as the text fallback. Accepted submissions use the classic compact marker in both modes.
 
 Both presets accept a `symbols` option. Use `p.default { symbols = "nerd", character = "›", transient = true }` to force Nerd Font symbols, use a chevron, and compact submitted prompts in a normal terminal. The Git branch is visible in every symbol mode.
 
@@ -234,11 +234,14 @@ local s = require("blush.symbols")
 local terminal = b.terminal.capabilities()
 local home = s.get("home")
 local folder = s.get("folder")
-local branch_icon = s.get("git.branch", terminal.symbols.mode) -- empty in text modes
+local branch_icon = s.get("git.branch") -- empty if the branch glyph is unavailable
 local git_prefix = branch_icon ~= "" and branch_icon or "git:"
+local folder_icon = s.icon("folder", "auto", true) -- nil if there is no icon for bold text
 ```
 
-The available symbol modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. `auto` uses Nerd Font glyphs when coverage is declared or suggested by a direct WezTerm session, then falls back to Unicode if the locale declares UTF-8, or to ASCII. SSH and multiplexers suppress the WezTerm hint. Blush infers support from the environment and the user's settings. Actual font coverage and Emoji support can be unknown. Select `emoji` to opt into Emoji glyphs.
+The available symbol modes are `auto`, `ascii`, `unicode`, `nerd`, and `emoji`. `auto` uses Nerd Font glyphs when coverage is declared or suggested by a direct WezTerm session. Otherwise it uses Unicode if the locale declares UTF-8, or ASCII. SSH and multiplexers suppress the WezTerm hint. Emoji remain opt-in.
+
+`symbols.get(name[, mode])` returns a glyph or its text fallback. `symbols.icon(name[, mode[, bold]])` returns just the icon or `nil` so a Lua prompt can supply its own fallback. Leave the mode as `"auto"` to keep per-glyph detection. An explicit `"nerd"` mode or a positive Nerd Font declaration bypasses that filtering.
 
 Use `b.terminal.set_glyph_support { nerd_font = false, emoji = true }` to declare the terminal profile's coverage. The call replaces both declarations. Pass `{}` to restore detection for both fields. Changes take effect at the next input round. A Nerd Font declaration affects automatic symbol selection, while Emoji remain an explicit symbol choice.
 

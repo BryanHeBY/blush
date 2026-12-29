@@ -98,20 +98,21 @@ impl Location {
             .as_deref()
             .and_then(|volume| volume.kind.decoration())
         {
-            let icon = symbols.get(key).expect("built-in volume symbol");
-            let prefix = if icon.is_ascii() { label } else { icon };
+            let prefix = symbols
+                .icon(key, true)
+                .expect("built-in volume symbol")
+                .unwrap_or(label);
             return format!("{prefix} {path}");
         }
-        if !symbols.uses_icons() {
+        let key = if self.at_home { "home" } else { "folder" };
+        let Some(icon) = symbols.icon(key, true).expect("built-in directory symbol") else {
             return path;
-        }
+        };
         if self.at_home {
-            let icon = symbols.get("home").expect("built-in home symbol");
             return self
                 .username()
                 .map_or_else(|| icon.to_owned(), |user| format!("{icon} {user}"));
         }
-        let icon = symbols.get("folder").expect("built-in folder symbol");
         format!("{icon} {path}")
     }
 }
@@ -207,6 +208,16 @@ mod tests {
             ),
             "[NFS] ~"
         );
+        let branch_only = symbols::GlyphMask::matching(|glyph| glyph == '\u{e0a0}');
+        let partial_coverage = symbols::Selection {
+            mode: symbols::Mode::Nerd,
+            source: "fontconfig",
+            coverage: Some(symbols::FontCoverage {
+                regular: branch_only,
+                bold: branch_only,
+            }),
+        };
+        assert_eq!(location.decorate("~".into(), partial_coverage), "[NFS] ~");
         assert_eq!(
             location.decorate(
                 "~".into(),

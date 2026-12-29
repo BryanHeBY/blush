@@ -149,7 +149,7 @@ fn directory(rt: &Runtime, ctx: &Context<'_>, show_home_username: bool) -> Segme
     let location = rt.locations.lookup(
         ctx.cwd(),
         ctx.home(),
-        show_home_username && ctx.symbols.uses_icons(),
+        show_home_username && ctx.icon("home", true).is_some(),
         ctx.refresh.clone(),
     );
     Segment::group(

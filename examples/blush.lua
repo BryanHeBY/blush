@@ -42,10 +42,6 @@ local symbol_mode = "auto"
 -- Declare coverage if the terminal profile differs from auto detection.
 -- b.terminal.set_glyph_support { nerd_font = true, emoji = false }
 
-local function glyph_mode(ctx)
-    return symbol_mode == "auto" and ctx.terminal.symbols.mode or symbol_mode
-end
-
 local function fill_header(header)
     -- Paint to the right margin without inserting spaces or moving the cursor.
     return header .. ansi.paint(ansi.clear_to_eol, header_background)
@@ -84,9 +80,8 @@ local render_header = prompt.compose {
 local function render_classic_prompt(ctx)
     local result = render_header(ctx)
     local failed = ctx.last_exit_status ~= 0
-    local mode = glyph_mode(ctx)
-    local input_marker = symbols.get("prompt", mode) .. " "
-    local error_marker = symbols.get("prompt.error", mode) .. " "
+    local input_marker = symbols.get("prompt", symbol_mode) .. " "
+    local error_marker = symbols.get("prompt.error", symbol_mode) .. " "
     local marker = failed and error_marker or input_marker
     local header = result.left
 
@@ -134,27 +129,25 @@ local network_labels = {
     sshfs = "[SSHFS]",
 }
 
-local function directory_label(location, mode)
-    local use_icons = mode == "nerd" or mode == "emoji"
+local function directory_label(location)
     local path = location.short_path
     if location.volume == "external" then
-        local prefix = use_icons and symbols.get("drive.external", mode) or "[USB]"
+        local prefix = symbols.icon("drive.external", symbol_mode, true) or "[USB]"
         return prefix .. " " .. path
     end
     if location.volume == "network" then
-        local icon = symbols.get("drive.network", mode)
-        local prefix = use_icons and icon or (network_labels[location.volume_type] or "[NET]")
+        local icon = symbols.icon("drive.network", symbol_mode, true)
+        local prefix = icon or network_labels[location.volume_type] or "[NET]"
         return prefix .. " " .. path
     end
-    if not use_icons then return path end
-
+    local icon = symbols.icon(location.at_home and "home" or "folder", symbol_mode, true)
+    if not icon then return path end
     if location.at_home then
-        local home = symbols.get("home", mode)
         -- The identity segment already shows the account on a wide terminal.
-        if not location.account and location.username then return home .. " " .. location.username end
-        return home
+        if not location.account and location.username then return icon .. " " .. location.username end
+        return icon
     end
-    return symbols.get("folder", mode) .. " " .. path
+    return icon .. " " .. path
 end
 
 local function detailed_git(ctx)
@@ -162,7 +155,6 @@ local function detailed_git(ctx)
     local git = prompt.git_status(ctx)
     if not git then return nil end
 
-    local mode = glyph_mode(ctx)
     local parts = { fragment("on "), fragment("git:", "blue"), fragment(git.branch, "cyan") }
     if git.conflicts > 0 then
         parts[#parts + 1] = fragment(" conflict", "red")
@@ -170,10 +162,10 @@ local function detailed_git(ctx)
         parts[#parts + 1] = fragment(" x", "red")
     end
     if git.ahead > 0 then
-        parts[#parts + 1] = fragment(" " .. symbols.get("git.ahead", mode) .. git.ahead, "bright_black")
+        parts[#parts + 1] = fragment(" " .. symbols.get("git.ahead", symbol_mode) .. git.ahead, "bright_black")
     end
     if git.behind > 0 then
-        parts[#parts + 1] = fragment(" " .. symbols.get("git.behind", mode) .. git.behind, "bright_black")
+        parts[#parts + 1] = fragment(" " .. symbols.get("git.behind", symbol_mode) .. git.behind, "bright_black")
     end
     return parts
 end
@@ -211,7 +203,7 @@ local render_detailed_header = prompt.compose {
             name = "directory",
             priority = keep_segment,
             render = function(ctx)
-                local label = directory_label(ctx.location, glyph_mode(ctx))
+                local label = directory_label(ctx.location)
                 return { fragment("in "), fragment(label, "yellow", true) }
             end,
         },

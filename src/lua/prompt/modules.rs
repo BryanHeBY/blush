@@ -283,7 +283,7 @@ impl Module {
                     let facts = rt.locations.lookup(
                         ctx.cwd(),
                         ctx.home(),
-                        ctx.symbols.uses_icons(),
+                        ctx.icon("home", true).is_some(),
                         ctx.refresh.clone(),
                     );
                     facts.decorate(path, ctx.symbols)
@@ -335,7 +335,9 @@ impl Module {
                 if connection.is_ssh() {
                     let text = match connection.hostname() {
                         Some(host)
-                            if self.icon && self.symbol.is_none() && !ctx.symbols.uses_icons() =>
+                            if self.icon
+                                && self.symbol.is_none()
+                                && ctx.icon("ssh", false).is_none() =>
                         {
                             format!("@{}", literal(host))
                         }
@@ -396,7 +398,7 @@ impl Module {
     }
 
     fn decorative_icon(&self, ctx: &Context<'_>) -> Option<&'static str> {
-        if !self.icon || !ctx.symbols.uses_icons() {
+        if !self.icon {
             return None;
         }
         let name = match self.kind {
@@ -406,7 +408,7 @@ impl Module {
             Kind::Time { .. } => "time",
             _ => return None,
         };
-        Some(ctx.glyph(name))
+        ctx.icon(name, false)
     }
 
     fn git(

@@ -12,7 +12,7 @@ use crate::cli::Backend;
 
 use super::{
     State,
-    symbols::{Mode, Selection},
+    symbols::{FontCoverage, Mode, Selection},
 };
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -123,7 +123,12 @@ impl Capabilities {
             _ if self.utf8 => (Mode::Unicode, "locale"),
             _ => (Mode::Ascii, "fallback"),
         };
-        Selection { mode, source }
+        let coverage = (source == "terminal_default").then(FontCoverage::bundled);
+        Selection {
+            mode,
+            source,
+            coverage,
+        }
     }
 
     fn to_lua(&self, lua: &Lua, mode: Mode, overrides: GlyphOverrides) -> mlua::Result<Table> {

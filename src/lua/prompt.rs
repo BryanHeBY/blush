@@ -98,6 +98,12 @@ impl Context<'_> {
     fn glyph(&self, name: &'static str) -> &'static str {
         self.symbols.get(name).expect("built-in prompt symbol")
     }
+
+    fn icon(&self, name: &'static str, bold: bool) -> Option<&'static str> {
+        self.symbols
+            .icon(name, bold)
+            .expect("built-in prompt symbol")
+    }
 }
 
 fn round_home(round: &InputRoundSnapshot) -> Option<&str> {

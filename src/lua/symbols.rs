@@ -43,10 +43,65 @@ impl Mode {
 pub(super) struct Selection {
     pub(super) mode: Mode,
     pub(super) source: &'static str,
+    /// Absent when the caller has explicitly declared or requested Nerd glyphs.
+    pub(super) coverage: Option<FontCoverage>,
 }
 
-impl Selection {
-    pub(super) fn get(self, name: &str) -> mlua::Result<&'static str> {
+const NERD_POINTS: [char; 13] = [
+    '\u{e0a0}', '\u{f015}', '\u{f07b}', '\u{f07c}', '\u{f0a0}', '\u{f6ff}', '\u{f15b}', '\u{f15c}',
+    '\u{f0c1}', '\u{f071}', '\u{f120}', '\u{f085}', '\u{f017}',
+];
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct GlyphMask(u16);
+
+impl GlyphMask {
+    pub(super) fn matching(mut has: impl FnMut(char) -> bool) -> Self {
+        Self(
+            NERD_POINTS
+                .iter()
+                .enumerate()
+                .fold(0, |bits, (index, &point)| {
+                    bits | (u16::from(has(point)) << index)
+                }),
+        )
+    }
+
+    fn contains(self, point: char) -> bool {
+        NERD_POINTS
+            .iter()
+            .position(|&known| known == point)
+            .is_some_and(|index| self.0 & (1 << index) != 0)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct FontCoverage {
+    pub(super) regular: GlyphMask,
+    pub(super) bold: GlyphMask,
+}
+
+impl FontCoverage {
+    pub(super) fn bundled() -> Self {
+        // The default symbols fonts cover the common glyphs. U+F6FF is not in
+        // the bundled Nerd Font symbol ranges used for automatic selection.
+        let available = GlyphMask::matching(|point| point != '\u{f6ff}');
+        Self {
+            regular: available,
+            bold: available,
+        }
+    }
+}
+
+struct Glyph {
+    ascii: &'static str,
+    unicode: &'static str,
+    nerd: &'static str,
+    emoji: Option<&'static str>,
+}
+
+impl Glyph {
+    fn lookup(name: &str) -> mlua::Result<Self> {
         // Each row lists ASCII, Unicode text, Nerd Fonts, and optional emoji.
         // An empty value is intentional when a label would duplicate nearby text.
         let (ascii, unicode, nerd, emoji) = match name {
@@ -79,16 +134,47 @@ impl Selection {
             "duration" | "time" => ("time", "time", "\u{f017}", None),
             _ => return Err(mlua::Error::runtime(format!("unknown symbol: {name}"))),
         };
+        Ok(Self {
+            ascii,
+            unicode,
+            nerd,
+            emoji,
+        })
+    }
+}
+
+impl Selection {
+    pub(super) fn get(self, name: &str) -> mlua::Result<&'static str> {
+        let glyph = Glyph::lookup(name)?;
         Ok(match self.mode {
-            Mode::Ascii | Mode::Auto => ascii,
-            Mode::Unicode => unicode,
-            Mode::Nerd => nerd,
-            Mode::Emoji => emoji.unwrap_or(unicode),
+            Mode::Ascii | Mode::Auto => glyph.ascii,
+            Mode::Unicode => glyph.unicode,
+            Mode::Nerd | Mode::Emoji => self.icon_for(&glyph, false).unwrap_or(glyph.unicode),
         })
     }
 
-    pub(super) const fn uses_icons(self) -> bool {
-        matches!(self.mode, Mode::Nerd | Mode::Emoji)
+    pub(super) fn icon(self, name: &str, bold: bool) -> mlua::Result<Option<&'static str>> {
+        Ok(self.icon_for(&Glyph::lookup(name)?, bold))
+    }
+
+    fn icon_for(self, glyph: &Glyph, bold: bool) -> Option<&'static str> {
+        match self.mode {
+            Mode::Nerd if glyph.nerd != glyph.unicode => {
+                if let Some(coverage) = self.coverage {
+                    let available = if bold {
+                        coverage.bold
+                    } else {
+                        coverage.regular
+                    };
+                    if !glyph.nerd.chars().all(|point| available.contains(point)) {
+                        return None;
+                    }
+                }
+                Some(glyph.nerd)
+            }
+            Mode::Emoji => glyph.emoji,
+            _ => None,
+        }
     }
 }
 
@@ -105,6 +191,20 @@ pub(super) fn install(lua: &Lua, state: &Arc<Mutex<super::State>>) -> mlua::Resu
                 .select(mode, state.glyph_support_for_read())
                 .get(&name)
         })?,
+    )?;
+    let owner = state.clone();
+    api.set(
+        "icon",
+        lua.create_function(
+            move |_, (name, mode, bold): (String, Option<String>, Option<bool>)| {
+                let mode = Mode::parse(mode.as_deref())?;
+                let state = owner.lock().expect("Lua session state");
+                state
+                    .terminal
+                    .select(mode, state.glyph_support_for_read())
+                    .icon(&name, bold.unwrap_or(false))
+            },
+        )?,
     )?;
     let package: Table = lua.globals().get("package")?;
     let loaded: Table = package.get("loaded")?;

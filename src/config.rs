@@ -125,6 +125,7 @@ impl Config {
         UIOptions::builder()
             .disable_bracketed_paste(args.disable_bracketed_paste)
             .disable_color(args.disable_color)
+            .fill_submitted_input_background(!args.workspace)
             .disable_highlighting(!args.enable_highlighting && !self.ui.syntax_highlighting)
             .history_suggestion_navigation(self.ui.history_suggestion_navigation)
             .history_navigation_dedup(self.ui.history_navigation_dedup.into())

@@ -315,6 +315,99 @@ require("blush").ui.prompt.set_provider(p.compose {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_reedline_keeps_the_background_of_submitted_input_rows() -> anyhow::Result<()> {
+        fn read_screen(
+            session: &mut OsSession,
+            terminal: &mut vt100::Parser,
+            marker: &str,
+        ) -> anyhow::Result<()> {
+            let cursor_query = "\x1b[6n";
+            loop {
+                let matched = session
+                    .expect(Any(vec![marker, cursor_query]))
+                    .with_context(|| format!("waiting for {marker:?}"))?;
+                terminal.process(matched.as_bytes());
+                if matched.get(0) == Some(marker.as_bytes()) {
+                    return Ok(());
+                }
+                let (row, column) = terminal.screen().cursor_position();
+                session.send(format!("\x1b[{};{}R", row + 1, column + 1))?;
+            }
+        }
+
+        const ROWS: u16 = 16;
+        const COLS: u16 = 60;
+        const OUTPUT: &str = "BLUSH_REVIEW_OUTPUT";
+        for (transient, submitted_prompt) in
+            [("nil", "ready> echo"), ("\"saved> \"", "saved> echo")]
+        {
+            let home = tempfile::tempdir()?;
+            let config = home.path().join("prompt.lua");
+            fs::write(
+                &config,
+                format!(
+                    r##"
+local b = require("blush")
+b.ui.theme.patch("input.background", "#010203")
+b.ui.prompt.set_provider(function()
+    return {{ left = "ready> ", transient = {transient} }}
+end)
+"##
+                ),
+            )?;
+            let inputrc = home.path().join("inputrc");
+            fs::write(&inputrc, "set horizontal-scroll-mode off\n")?;
+            let mut command = stock_prompt_command(home.path(), None)?;
+            command
+                .arg("--config")
+                .arg(config)
+                .env("INPUTRC", inputrc)
+                .env("XDG_RUNTIME_DIR", home.path());
+            let mut session = Session::spawn(command)?;
+            session.get_process_mut().set_window_size(COLS, ROWS)?;
+            session.set_expect_timeout(Some(Duration::from_secs(5)));
+            let mut terminal = vt100::Parser::new(ROWS.try_into()?, COLS.try_into()?, 0);
+            read_screen(&mut session, &mut terminal, "ready>")?;
+
+            // Paste a continuation that wraps. The output marker occurs only after execution.
+            session.send(format!(
+                "\x1b[200~echo BLUSH_\"\"REVIEW_OUTPUT\n: {}\x1b[201~\r",
+                "x".repeat(usize::from(COLS) + 10)
+            ))?;
+            read_screen(&mut session, &mut terminal, OUTPUT)?;
+            let screen = terminal.screen();
+            let rows: Vec<_> = screen.rows(0, COLS).collect();
+            let first: u16 = rows
+                .iter()
+                .position(|text| text.starts_with(submitted_prompt))
+                .with_context(|| format!("missing submitted prompt in {rows:?}"))?
+                .try_into()?;
+            let output: u16 = rows
+                .iter()
+                .position(|text| text == OUTPUT)
+                .context("missing command output")?
+                .try_into()?;
+            assert_eq!(output, first + 3, "{rows:?}");
+            for row in first..output {
+                assert_eq!(
+                    screen.cell(row, COLS - 1).unwrap().bgcolor(),
+                    vt100::Color::Rgb(1, 2, 3),
+                    "submitted row {row} in {rows:?}"
+                );
+            }
+            assert_eq!(
+                screen.cell(output, 0).unwrap().bgcolor(),
+                vt100::Color::Default
+            );
+            read_screen(&mut session, &mut terminal, "ready>")?;
+            session.send_line("exit")?;
+            session.expect(expectrl::Eof)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn chained_external_command_keeps_its_color_after_submission() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
